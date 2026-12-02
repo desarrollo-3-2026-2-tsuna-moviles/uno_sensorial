@@ -1,14 +1,18 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
+import '../services/lan_network_service.dart';
+import '../viewmodels/lobby_viewmodel.dart';
 
 /// Pantalla del Menú Multijugador 100% Responsiva y Optimizada a 120 FPS
 class MultiplayerView extends StatefulWidget {
+  final LobbyViewModel? lobbyViewModel;
   final Function(String code) onCreateRoom;
   final Function(String code) onJoinRoom;
   final VoidCallback onBack;
 
   const MultiplayerView({
     super.key,
+    this.lobbyViewModel,
     required this.onCreateRoom,
     required this.onJoinRoom,
     required this.onBack,
@@ -24,9 +28,26 @@ class _MultiplayerViewState extends State<MultiplayerView> {
   String _errorMessage = '';
 
   @override
+  void initState() {
+    super.initState();
+    widget.lobbyViewModel?.addListener(_onLobbyChanged);
+  }
+
+  @override
   void dispose() {
+    widget.lobbyViewModel?.removeListener(_onLobbyChanged);
+    widget.lobbyViewModel?.stopRoomDiscovery();
     _codeController.dispose();
     super.dispose();
+  }
+
+  void _onLobbyChanged() {
+    if (mounted && _mode == 'join') setState(() {});
+  }
+
+  void _enterJoinMode() {
+    setState(() => _mode = 'join');
+    widget.lobbyViewModel?.startRoomDiscovery();
   }
 
   String _generateRoomCode() {
@@ -183,17 +204,17 @@ class _MultiplayerViewState extends State<MultiplayerView> {
                                   RepaintBoundary(
                                     child: _MultiplayerOptionButton(
                                       title: 'Conectarse a Partida',
-                                      subtitle: 'Ingresa la IP del anfitrión',
+                                      subtitle: 'Busca salas en Wi-Fi o ingresa IP',
                                       iconText: '🔗',
                                       isOutlined: true,
-                                      onTap: () => setState(() => _mode = 'join'),
+                                      onTap: _enterJoinMode,
                                     ),
                                   ),
                                 ] else ...<Widget>[
                                   const FittedBox(
                                     fit: BoxFit.scaleDown,
                                     child: Text(
-                                      'Ingresa la IP',
+                                      'Unirse a Sala',
                                       style: TextStyle(
                                         color: Color(0xFFF0F0F0),
                                         fontWeight: FontWeight.w900,
@@ -203,11 +224,23 @@ class _MultiplayerViewState extends State<MultiplayerView> {
                                   ),
                                   const SizedBox(height: 4),
                                   const Text(
-                                    'Pídele la IP al anfitrión (misma red Wi-Fi)',
+                                    'Elige una sala detectada o ingresa la IP del anfitrión',
                                     style: TextStyle(color: Color(0xFF7A7AAA), fontSize: 13),
                                     textAlign: TextAlign.center,
                                   ),
-                                  const SizedBox(height: 18),
+                                  if (widget.lobbyViewModel != null) ...<Widget>[
+                                    const SizedBox(height: 16),
+                                    _DiscoveredRoomsSection(
+                                      rooms: widget.lobbyViewModel!.discoveredRooms,
+                                      isDiscovering: widget.lobbyViewModel!.isDiscovering,
+                                      onRefresh: () => widget.lobbyViewModel!.refreshDiscoveredRooms(),
+                                      onSelectRoom: (DiscoveredRoom r) {
+                                        widget.lobbyViewModel!.stopRoomDiscovery();
+                                        widget.onJoinRoom(r.hostIp);
+                                      },
+                                    ),
+                                  ],
+                                  const SizedBox(height: 16),
 
                                   // Campo de Texto para Código de Sala
                                   TextField(
@@ -391,6 +424,117 @@ class _MultiplayerOptionButton extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _DiscoveredRoomsSection extends StatelessWidget {
+  final List<DiscoveredRoom> rooms;
+  final bool isDiscovering;
+  final VoidCallback onRefresh;
+  final void Function(DiscoveredRoom room) onSelectRoom;
+
+  const _DiscoveredRoomsSection({
+    required this.rooms,
+    required this.isDiscovering,
+    required this.onRefresh,
+    required this.onSelectRoom,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.05),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Expanded(
+                child: Text(
+                  'Salas en la red local',
+                  style: TextStyle(
+                    color: Color(0xFFF0F0F0),
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: onRefresh,
+                icon: Icon(
+                  Icons.refresh,
+                  size: 16,
+                  color: isDiscovering ? const Color(0xFF4CC9F0) : const Color(0xFF7A7AAA),
+                ),
+                label: const Text(
+                  'Refrescar',
+                  style: TextStyle(color: Color(0xFF4CC9F0), fontSize: 12),
+                ),
+                style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+              ),
+            ],
+          ),
+          if (rooms.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                'Buscando salas en Wi-Fi...',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Color(0xFF7A7AAA), fontSize: 12),
+              ),
+            )
+          else
+            for (final DiscoveredRoom room in rooms)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: InkWell(
+                  onTap: () => onSelectRoom(room),
+                  borderRadius: BorderRadius.circular(10),
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: 48),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF4CC9F0).withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFF4CC9F0).withValues(alpha: 0.35)),
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Text(
+                                room.roomName,
+                                style: const TextStyle(
+                                  color: Color(0xFFF0F0F0),
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 13,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              Text(
+                                '${room.hostIp} • ${room.playerCount} jugador(es)',
+                                style: const TextStyle(color: Color(0xFF9E9EC8), fontSize: 11),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const Icon(Icons.chevron_right, color: Color(0xFF4CC9F0)),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+        ],
       ),
     );
   }

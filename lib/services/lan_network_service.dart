@@ -31,9 +31,171 @@ class PlayerInfo {
       );
 }
 
+/// Sala anunciada en la red local mediante difusión UDP (RF-26).
+class DiscoveredRoom {
+  final String roomName;
+  final String hostName;
+  final String hostIp;
+  final int port;
+  final int playerCount;
+  final DateTime lastSeen;
+
+  const DiscoveredRoom({
+    required this.roomName,
+    required this.hostName,
+    required this.hostIp,
+    required this.port,
+    required this.playerCount,
+    required this.lastSeen,
+  });
+
+  String get key => '$hostIp:$port';
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'type': 'uno_room_beacon',
+        'roomName': roomName,
+        'hostName': hostName,
+        'hostIp': hostIp,
+        'port': port,
+        'playerCount': playerCount,
+      };
+
+  static DiscoveredRoom? fromJson(
+    Map<String, dynamic> json, {
+    String? fallbackIp,
+    DateTime? now,
+  }) {
+    if (json['type'] != 'uno_room_beacon') return null;
+    final Object? rawName = json['roomName'];
+    final Object? rawHost = json['hostName'];
+    final Object? rawPort = json['port'];
+    final Object? rawCount = json['playerCount'];
+    final Object? rawIp = json['hostIp'];
+
+    final String ip = (rawIp is String && rawIp.split('.').length == 4)
+        ? rawIp
+        : (fallbackIp ?? '');
+    if (ip.isEmpty) return null;
+
+    return DiscoveredRoom(
+      roomName: rawName is String && rawName.trim().isNotEmpty ? rawName.trim() : 'Sala UNO',
+      hostName: rawHost is String && rawHost.trim().isNotEmpty ? rawHost.trim() : 'Anfitrión',
+      hostIp: ip,
+      port: rawPort is int ? rawPort : LanNetworkService.defaultPort,
+      playerCount: rawCount is int ? rawCount : 1,
+      lastSeen: now ?? DateTime.now(),
+    );
+  }
+}
+
+/// Acción de juego enviada por un cliente al host autoritativo (RF-29).
+class GameActionMessage {
+  final String playerId;
+  final String type;
+  final Map<String, dynamic> payload;
+
+  const GameActionMessage({
+    required this.playerId,
+    required this.type,
+    this.payload = const <String, dynamic>{},
+  });
+}
+
+/// Estado autoritativo de la partida difundido por el host (RF-29).
+class GameStateSnapshot {
+  final List<Map<String, dynamic>> hand;
+  final Map<String, int> cardCounts;
+  final Map<String, dynamic>? topCard;
+  final int currentTurnSeat;
+  final int direction;
+  final String? winnerId;
+  final int sequence;
+
+  const GameStateSnapshot({
+    required this.hand,
+    required this.cardCounts,
+    required this.topCard,
+    required this.currentTurnSeat,
+    required this.direction,
+    this.winnerId,
+    this.sequence = 0,
+  });
+
+  GameStateSnapshot copyWithHand(List<Map<String, dynamic>> newHand) {
+    return GameStateSnapshot(
+      hand: newHand,
+      cardCounts: cardCounts,
+      topCard: topCard,
+      currentTurnSeat: currentTurnSeat,
+      direction: direction,
+      winnerId: winnerId,
+      sequence: sequence,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'type': 'estado_partida',
+        'hand': hand,
+        'cardCounts': cardCounts,
+        'topCard': topCard,
+        'currentTurnSeat': currentTurnSeat,
+        'direction': direction,
+        'winnerId': winnerId,
+        'sequence': sequence,
+      };
+
+  static GameStateSnapshot? fromJson(Map<String, dynamic> json) {
+    if (json['type'] != 'estado_partida') return null;
+    final Object? rawTurn = json['currentTurnSeat'];
+    final Object? rawDir = json['direction'];
+    if (rawTurn is! int || rawDir is! int) return null;
+
+    final List<Map<String, dynamic>> parsedHand = <Map<String, dynamic>>[];
+    if (json['hand'] is List<dynamic>) {
+      for (final dynamic item in json['hand'] as List<dynamic>) {
+        if (item is Map<String, dynamic>) {
+          parsedHand.add(Map<String, dynamic>.from(item));
+        }
+      }
+    }
+
+    final Map<String, int> parsedCounts = <String, int>{};
+    if (json['cardCounts'] is Map<String, dynamic>) {
+      (json['cardCounts'] as Map<String, dynamic>).forEach((String k, dynamic v) {
+        if (v is int) parsedCounts[k] = v;
+      });
+    }
+
+    final Object? rawTop = json['topCard'];
+    final Map<String, dynamic>? parsedTop =
+        rawTop is Map<String, dynamic> ? Map<String, dynamic>.from(rawTop) : null;
+
+    return GameStateSnapshot(
+      hand: parsedHand,
+      cardCounts: parsedCounts,
+      topCard: parsedTop,
+      currentTurnSeat: rawTurn,
+      direction: rawDir,
+      winnerId: json['winnerId'] is String ? json['winnerId'] as String : null,
+      sequence: json['sequence'] is int ? json['sequence'] as int : 0,
+    );
+  }
+}
+
 /// Servicio de Capa Data/Service que gestiona conexiones de Sockets TCP/WebSocket en red local
 class LanNetworkService extends ChangeNotifier {
   static const int defaultPort = 4040;
+  static const int defaultDiscoveryPort = 4041;
+  static const Duration discoveryBroadcastInterval = Duration(seconds: 1);
+  static const Duration discoveryRoomTtl = Duration(seconds: 5);
+
+  /// Tipos de acción válidos de un cliente hacia el host (RF-29 / §3.1.4).
+  static const Set<String> clientGameActions = <String>{
+    'jugar_carta',
+    'robar_carta',
+    'cantar_uno',
+    'salir',
+  };
 
   /// RF-29/RF-30: Frecuencia de sincronización de vectores = 20 Hz (1000 ms / 20 = 50 ms)
   static const int syncIntervalMs = 50;
@@ -44,6 +206,23 @@ class LanNetworkService extends ChangeNotifier {
 
   HttpServer? _server;
   WebSocket? _clientSocket;
+
+  RawDatagramSocket? _beaconSocket;
+  Timer? _beaconTimer;
+  String _roomName = 'Sala UNO';
+  int _hostPort = defaultPort;
+  int _discoveryPort = defaultDiscoveryPort;
+  String _broadcastAddress = '255.255.255.255';
+
+  RawDatagramSocket? _discoverySocket;
+  bool _isDiscovering = false;
+  final Map<String, DiscoveredRoom> _discoveredRooms = <String, DiscoveredRoom>{};
+
+  final StreamController<GameActionMessage> _gameActionController =
+      StreamController<GameActionMessage>.broadcast();
+  final StreamController<GameStateSnapshot> _gameStateController =
+      StreamController<GameStateSnapshot>.broadcast();
+  GameStateSnapshot? _latestGameState;
 
   /// Sockets de los clientes conectados (solo host), indexados por id de jugador.
   final Map<String, WebSocket> _hostSockets = <String, WebSocket>{};
@@ -70,6 +249,14 @@ class LanNetworkService extends ChangeNotifier {
   bool get gameStarted => _gameStarted;
   List<PlayerInfo> get players => List<PlayerInfo>.unmodifiable(_players);
   Map<String, vmath.Quaternion> get playerOrientations => Map<String, vmath.Quaternion>.unmodifiable(_playerOrientations);
+  List<DiscoveredRoom> get discoveredRooms {
+    _pruneExpiredRooms();
+    return List<DiscoveredRoom>.unmodifiable(_discoveredRooms.values);
+  }
+  bool get isDiscovering => _isDiscovering;
+  Stream<GameActionMessage> get gameActions => _gameActionController.stream;
+  Stream<GameStateSnapshot> get gameStates => _gameStateController.stream;
+  GameStateSnapshot? get latestGameState => _latestGameState;
 
   LanNetworkService() {
     fetchLocalIp();
@@ -117,7 +304,14 @@ class LanNetworkService extends ChangeNotifier {
   }
 
   /// RF-25: Crear sala. Este celular se vuelve el servidor (host).
-  Future<bool> startHost({String playerName = 'Anfitrión', int port = defaultPort}) async {
+  Future<bool> startHost({
+    String playerName = 'Anfitrión',
+    int port = defaultPort,
+    String? roomName,
+    int discoveryPort = defaultDiscoveryPort,
+    bool enableDiscovery = true,
+    String broadcastAddress = '255.255.255.255',
+  }) async {
     try {
       await stopService();
 
@@ -126,6 +320,12 @@ class LanNetworkService extends ChangeNotifier {
       _isConnected = true;
       _myPlayerId = 'host_0';
       _mySeatIndex = 0;
+      _hostPort = port;
+      _discoveryPort = discoveryPort;
+      _broadcastAddress = broadcastAddress;
+      _roomName = (roomName != null && roomName.trim().isNotEmpty)
+          ? roomName.trim()
+          : 'Sala de $playerName';
 
       final PlayerInfo hostPlayer = PlayerInfo(
         id: _myPlayerId,
@@ -144,6 +344,10 @@ class LanNetworkService extends ChangeNotifier {
         }
       });
 
+      if (enableDiscovery) {
+        await _startDiscoveryBeacon();
+      }
+
       notifyListeners();
       return true;
     } catch (e) {
@@ -153,6 +357,103 @@ class LanNetworkService extends ChangeNotifier {
       notifyListeners();
       return false;
     }
+  }
+
+  Future<void> _startDiscoveryBeacon() async {
+    try {
+      _beaconSocket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      _beaconSocket!.broadcastEnabled = true;
+      _sendDiscoveryBeacon();
+      _beaconTimer = Timer.periodic(discoveryBroadcastInterval, (_) => _sendDiscoveryBeacon());
+    } catch (e) {
+      debugPrint('No se pudo iniciar anuncio UDP: $e');
+    }
+  }
+
+  void _sendDiscoveryBeacon() {
+    final RawDatagramSocket? socket = _beaconSocket;
+    if (socket == null || !_isHost) return;
+    try {
+      final String hostName = _players.isNotEmpty ? _players.first.name : 'Anfitrión';
+      final Map<String, dynamic> beacon = <String, dynamic>{
+        'type': 'uno_room_beacon',
+        'roomName': _roomName,
+        'hostName': hostName,
+        'hostIp': _localIp,
+        'port': _hostPort,
+        'playerCount': _players.length,
+      };
+      final List<int> bytes = utf8.encode(jsonEncode(beacon));
+      socket.send(bytes, InternetAddress(_broadcastAddress), _discoveryPort);
+    } catch (e) {
+      debugPrint('Error enviando anuncio UDP: $e');
+    }
+  }
+
+  void _stopDiscoveryBeacon() {
+    _beaconTimer?.cancel();
+    _beaconTimer = null;
+    _beaconSocket?.close();
+    _beaconSocket = null;
+  }
+
+  /// RF-26: Escucha anuncios UDP en la red local para listar salas disponibles.
+  Future<bool> startRoomDiscovery({int discoveryPort = defaultDiscoveryPort}) async {
+    stopRoomDiscovery();
+    try {
+      _discoverySocket = await RawDatagramSocket.bind(
+        InternetAddress.anyIPv4,
+        discoveryPort,
+        reuseAddress: true,
+      );
+      _discoverySocket!.broadcastEnabled = true;
+      _isDiscovering = true;
+      _discoverySocket!.listen((RawSocketEvent event) {
+        if (event != RawSocketEvent.read) return;
+        final Datagram? datagram = _discoverySocket?.receive();
+        if (datagram == null) return;
+        try {
+          final Object? decoded = jsonDecode(utf8.decode(datagram.data));
+          if (decoded is! Map<String, dynamic>) return;
+          final DiscoveredRoom? room = DiscoveredRoom.fromJson(
+            decoded,
+            fallbackIp: datagram.address.address,
+          );
+          if (room == null) return;
+          _discoveredRooms[room.key] = room;
+          _pruneExpiredRooms();
+          notifyListeners();
+        } catch (_) {}
+      });
+      notifyListeners();
+      return true;
+    } catch (e) {
+      debugPrint('Error iniciando búsqueda UDP: $e');
+      _isDiscovering = false;
+      notifyListeners();
+      return false;
+    }
+  }
+
+  void stopRoomDiscovery() {
+    _discoverySocket?.close();
+    _discoverySocket = null;
+    if (_isDiscovering) {
+      _isDiscovering = false;
+      notifyListeners();
+    }
+  }
+
+  void clearDiscoveredRooms() {
+    _discoveredRooms.clear();
+    notifyListeners();
+  }
+
+  void _pruneExpiredRooms() {
+    final DateTime now = DateTime.now();
+    _discoveredRooms.removeWhere(
+      (_, DiscoveredRoom room) => now.difference(room.lastSeen) > discoveryRoomTtl,
+    );
   }
 
   void _handleNewClientConnection(WebSocket socket) {
@@ -286,6 +587,16 @@ class LanNetworkService extends ChangeNotifier {
       _playerOrientations[clientId] = q;
       _broadcastToClients(jsonEncode(_motionPayload(clientId, q)), excludeSenderId: clientId);
       notifyListeners();
+    } else if (clientGameActions.contains(type)) {
+      // RF-29: acciones del juego hacia el host autoritativo (identidad ligada al socket).
+      final Map<String, dynamic> payload = Map<String, dynamic>.from(msg)
+        ..remove('type')
+        ..remove('playerId');
+      if (!_disposed) {
+        _gameActionController.add(
+          GameActionMessage(playerId: clientId, type: type, payload: payload),
+        );
+      }
     }
   }
 
@@ -299,6 +610,12 @@ class LanNetworkService extends ChangeNotifier {
       _updatePlayersFromList(msg['players'] as List<dynamic>);
     } else if (type == 'start_game') {
       _gameStarted = true;
+      notifyListeners();
+    } else if (type == 'estado_partida') {
+      final GameStateSnapshot? snapshot = GameStateSnapshot.fromJson(msg);
+      if (snapshot == null) return;
+      _latestGameState = snapshot;
+      if (!_disposed) _gameStateController.add(snapshot);
       notifyListeners();
     } else if (type == 'motion') {
       final Object? senderId = msg['playerId'];
@@ -365,6 +682,52 @@ class LanNetworkService extends ChangeNotifier {
     }
   }
 
+  /// RF-29: Envía una acción de juego al host (o la emite localmente si este dispositivo es el host).
+  void sendGameAction(
+    String type, {
+    Map<String, dynamic> payload = const <String, dynamic>{},
+  }) {
+    if (!_isConnected || _myPlayerId.isEmpty || !clientGameActions.contains(type)) return;
+    if (_isHost) {
+      if (!_disposed) {
+        _gameActionController.add(
+          GameActionMessage(
+            playerId: _myPlayerId,
+            type: type,
+            payload: Map<String, dynamic>.from(payload),
+          ),
+        );
+      }
+      return;
+    }
+
+    final Map<String, dynamic> msg = Map<String, dynamic>.from(payload)..['type'] = type;
+    _clientSocket?.add(jsonEncode(msg));
+  }
+
+  /// RF-29: El host difunde el estado autoritativo de la partida a cada cliente
+  /// (enviando a cada jugador su propia mano si se provee [handsByPlayerId]).
+  void broadcastGameState(
+    GameStateSnapshot state, {
+    Map<String, List<Map<String, dynamic>>>? handsByPlayerId,
+  }) {
+    if (!_isHost) return;
+    final List<Map<String, dynamic>>? hostHand = handsByPlayerId?[_myPlayerId];
+    final GameStateSnapshot hostState = hostHand != null ? state.copyWithHand(hostHand) : state;
+    _latestGameState = hostState;
+    if (!_disposed) _gameStateController.add(hostState);
+
+    _hostSockets.forEach((String clientId, WebSocket socket) {
+      final List<Map<String, dynamic>>? clientHand = handsByPlayerId?[clientId];
+      final GameStateSnapshot clientState =
+          clientHand != null ? state.copyWithHand(clientHand) : state;
+      try {
+        socket.add(jsonEncode(clientState.toJson()));
+      } catch (_) {}
+    });
+    notifyListeners();
+  }
+
   /// El host le avisa a todos los clientes que la partida comenzó
   void sendStartGame() {
     if (!_isHost) return;
@@ -407,7 +770,10 @@ class LanNetworkService extends ChangeNotifier {
 
   Future<void> stopService() async {
     stopMotionSync();
+    _stopDiscoveryBeacon();
+    stopRoomDiscovery();
     _gameStarted = false;
+    _latestGameState = null;
     final List<WebSocket> sockets = _hostSockets.values.toList();
     _hostSockets.clear();
     for (final WebSocket s in sockets) {
@@ -441,6 +807,8 @@ class LanNetworkService extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     stopService();
+    _gameActionController.close();
+    _gameStateController.close();
     super.dispose();
   }
 }
