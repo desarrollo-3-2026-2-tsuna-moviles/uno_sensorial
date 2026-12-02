@@ -102,20 +102,10 @@ class GameHudOverlay extends StatelessWidget {
                     ),
                   ),
 
-                  // Botón Gritar "UNO!" (Área táctil >= 48x48 dp)
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                    child: ElevatedButton(
-                      onPressed: () => game3DViewModel.shoutUno('Tú'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFFE63946),
-                        foregroundColor: Colors.white,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                      ),
-                      child: const Text('¡UNO!', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 14)),
-                    ),
-                  ),
+                  // El botón "¡UNO!" se movió a HudSensoresOverlay (RF-24), junto a
+                  // "Lanzar Carta", para tener todas las alternativas táctiles juntas.
+                  // Este espacio equilibra la barra para que el estado quede centrado.
+                  const SizedBox(width: 48),
                 ],
               ),
             ],

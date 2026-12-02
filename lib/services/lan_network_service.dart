@@ -3,12 +3,14 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:vector_math/vector_math_64.dart' as vmath;
+import '../models/card_model.dart';
 
 /// Modelo de información de jugador transmitido por la red LAN
 class PlayerInfo {
   final String id;
   String name; // RF-28: el host lo actualiza cuando el cliente envía su nombre
   final int seatIndex;
+  bool isReady;
   vmath.Quaternion rotation;
 
   /// RF-31: true cuando el jugador se desconectó en plena partida y un bot juega por él.
@@ -18,6 +20,7 @@ class PlayerInfo {
     required this.id,
     required this.name,
     required this.seatIndex,
+    this.isReady = false,
     vmath.Quaternion? rotation,
     this.isBot = false,
   }) : rotation = rotation ?? vmath.Quaternion.identity();
@@ -26,6 +29,7 @@ class PlayerInfo {
         'id': id,
         'name': name,
         'seatIndex': seatIndex,
+        'isReady': isReady,
         'isBot': isBot,
       };
 
@@ -33,6 +37,7 @@ class PlayerInfo {
         id: json['id'] as String,
         name: json['name'] as String,
         seatIndex: json['seatIndex'] as int,
+        isReady: json['isReady'] as bool? ?? false,
         isBot: json['isBot'] == true,
       );
 }
@@ -285,6 +290,7 @@ class LanNetworkService extends ChangeNotifier {
 
   final List<PlayerInfo> _players = <PlayerInfo>[];
   final Map<String, vmath.Quaternion> _playerOrientations = <String, vmath.Quaternion>{};
+  final Map<String, List<UnoCard>> _revealedHands = <String, List<UnoCard>>{};
 
   String get localIp => _localIp;
   bool get isHost => _isHost;
@@ -293,7 +299,9 @@ class LanNetworkService extends ChangeNotifier {
   int get mySeatIndex => _mySeatIndex;
   bool get gameStarted => _gameStarted;
   List<PlayerInfo> get players => List<PlayerInfo>.unmodifiable(_players);
+  bool get allPlayersReady => _players.length >= 2 && _players.every((PlayerInfo p) => p.isReady);
   Map<String, vmath.Quaternion> get playerOrientations => Map<String, vmath.Quaternion>.unmodifiable(_playerOrientations);
+  Map<String, List<UnoCard>> get revealedHands => Map<String, List<UnoCard>>.unmodifiable(_revealedHands);
   List<DiscoveredRoom> get discoveredRooms {
     _pruneExpiredRooms();
     return List<DiscoveredRoom>.unmodifiable(_discoveredRooms.values);
@@ -385,6 +393,7 @@ class LanNetworkService extends ChangeNotifier {
         id: _myPlayerId,
         name: playerName,
         seatIndex: 0,
+        isReady: true,
       );
       _players.clear();
       _players.add(hostPlayer);
@@ -686,12 +695,35 @@ class LanNetworkService extends ChangeNotifier {
       }
       _broadcastRoomState();
       notifyListeners();
+    } else if (type == 'ready') {
+      final Object? rawReady = msg['isReady'];
+      if (rawReady is! bool) return;
+      for (final PlayerInfo p in _players) {
+        if (p.id == clientId) p.isReady = rawReady;
+      }
+      _broadcastRoomState();
+      notifyListeners();
     } else if (type == 'motion') {
       // El remitente es siempre el dueño del socket, nunca el 'playerId' que diga el mensaje.
       final vmath.Quaternion? q = _parseQuaternion(msg);
       if (q == null) return;
       _playerOrientations[clientId] = q;
       _broadcastToClients(jsonEncode(_motionPayload(clientId, q)), excludeSenderId: clientId);
+      notifyListeners();
+    } else if (type == 'hand_reveal') {
+      final List<UnoCard>? cards = _parseCards(msg['cards']);
+      if (cards == null) return;
+      if (cards.isEmpty) {
+        _revealedHands.remove(clientId);
+      } else {
+        _revealedHands[clientId] = List<UnoCard>.unmodifiable(cards);
+      }
+      final Map<String, dynamic> payload = <String, dynamic>{
+        'type': 'hand_reveal',
+        'playerId': clientId,
+        'cards': cards.map((UnoCard c) => c.toJson()).toList(),
+      };
+      _broadcastToClients(jsonEncode(payload), excludeSenderId: clientId);
       notifyListeners();
     } else if (clientGameActions.contains(type)) {
       // RF-29: acciones del juego hacia el host autoritativo (identidad ligada al socket).
@@ -737,7 +769,32 @@ class LanNetworkService extends ChangeNotifier {
       if (q == null) return;
       _playerOrientations[senderId] = q;
       notifyListeners();
+    } else if (type == 'hand_reveal') {
+      final Object? senderId = msg['playerId'];
+      if (senderId is! String || senderId == _myPlayerId) return;
+      final List<UnoCard>? cards = _parseCards(msg['cards']);
+      if (cards == null) return;
+      if (cards.isEmpty) {
+        _revealedHands.remove(senderId);
+      } else {
+        _revealedHands[senderId] = List<UnoCard>.unmodifiable(cards);
+      }
+      notifyListeners();
     }
+  }
+
+  static List<UnoCard>? _parseCards(Object? raw) {
+    if (raw is! List || raw.length > 50) return null;
+    final List<UnoCard> parsed = <UnoCard>[];
+    for (final Object? item in raw) {
+      if (item is! Map) return null;
+      try {
+        parsed.add(UnoCard.fromJson(Map<String, dynamic>.from(item)));
+      } catch (_) {
+        return null;
+      }
+    }
+    return parsed;
   }
 
   static String? _sanitizeName(Object? raw) {
@@ -946,6 +1003,42 @@ class LanNetworkService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// RF-28: Actualiza y sincroniza si el jugador local está listo en el lobby.
+  void sendReady(bool ready) {
+    if (_isHost) {
+      for (final PlayerInfo p in _players) {
+        if (p.id == _myPlayerId) p.isReady = ready;
+      }
+      _broadcastRoomState();
+      notifyListeners();
+    } else if (_clientSocket != null) {
+      _clientSocket!.add(jsonEncode(<String, dynamic>{'type': 'ready', 'isReady': ready}));
+    }
+  }
+
+  /// Publica (o limpia con lista vacía) la mano actual cuando el jugador voltea su teléfono para mostrarla.
+  void sendHandReveal(List<UnoCard> cards) {
+    final List<Map<String, dynamic>> serialized = cards.map((UnoCard c) => c.toJson()).toList();
+    if (_isHost) {
+      if (cards.isEmpty) {
+        _revealedHands.remove(_myPlayerId);
+      } else {
+        _revealedHands[_myPlayerId] = List<UnoCard>.unmodifiable(cards);
+      }
+      _broadcastToClients(jsonEncode(<String, dynamic>{
+        'type': 'hand_reveal',
+        'playerId': _myPlayerId,
+        'cards': serialized,
+      }));
+      notifyListeners();
+    } else if (_clientSocket != null) {
+      _clientSocket!.add(jsonEncode(<String, dynamic>{
+        'type': 'hand_reveal',
+        'cards': serialized,
+      }));
+    }
+  }
+
   /// RF-29/RF-30: Envía la orientación del celular (cuaternión) 20 veces por segundo.
   /// [leerRotacion] es una función que devuelve la rotación actual del sensor.
   void startMotionSync(vmath.Quaternion Function() leerRotacion) {
@@ -1006,6 +1099,7 @@ class LanNetworkService extends ChangeNotifier {
     _isConnected = false;
     _players.clear();
     _playerOrientations.clear();
+    _revealedHands.clear();
     notifyListeners();
   }
 

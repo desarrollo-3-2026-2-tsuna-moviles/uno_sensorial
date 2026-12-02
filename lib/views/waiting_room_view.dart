@@ -78,15 +78,18 @@ class _WaitingRoomViewState extends State<WaitingRoomView> {
     for (final PlayerModel p in widget.lobbyViewModel.players) {
       final bool isMe = p.id == widget.lobbyViewModel.myPlayerId;
       final bool esHost = p.seatIndex == 0;
+      if (isMe && !widget.isHost) {
+        _myReady = p.isReady;
+      }
       roomPlayers.add(<String, dynamic>{
         'name': p.name.isEmpty ? 'Jugador' : p.name,
-        'ready': isMe ? (widget.isHost || _myReady) : true,
+        'ready': p.isReady,
         'isMe': isMe,
         'isHost': esHost,
       });
     }
 
-    final bool canStart = widget.isHost && roomPlayers.length >= 2;
+    final bool canStart = widget.isHost && widget.lobbyViewModel.allPlayersReady;
 
     return Scaffold(
       body: Container(
@@ -326,7 +329,11 @@ class _WaitingRoomViewState extends State<WaitingRoomView> {
                               const SizedBox(height: 14),
 
                               ElevatedButton(
-                                onPressed: () => setState(() => _myReady = !_myReady),
+                                onPressed: () {
+                                  final bool nextReady = !_myReady;
+                                  setState(() => _myReady = nextReady);
+                                  widget.lobbyViewModel.setReady(nextReady);
+                                },
                                 style: ElevatedButton.styleFrom(
                                   backgroundColor: _myReady ? const Color(0x262EC4B6) : const Color(0xFF2EC4B6),
                                   foregroundColor: _myReady ? const Color(0xFF2EC4B6) : Colors.white,
@@ -350,7 +357,11 @@ class _WaitingRoomViewState extends State<WaitingRoomView> {
                                   elevation: canStart ? 6 : 0,
                                 ),
                                 child: Text(
-                                  canStart ? '🚀 Iniciar Partida' : '⏳ Esperando jugadores...',
+                                  canStart
+                                      ? '🚀 Iniciar Partida'
+                                      : roomPlayers.length < 2
+                                          ? '⏳ Esperando jugadores...'
+                                          : '⏳ Esperando a que todos estén listos...',
                                   style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
                                 ),
                               ),

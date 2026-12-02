@@ -1,5 +1,6 @@
 import 'package:flutter/widgets.dart';
 import 'package:vector_math/vector_math_64.dart' as vmath;
+import '../models/card_model.dart';
 import '../models/player_model.dart';
 import '../services/lan_network_service.dart';
 
@@ -27,12 +28,22 @@ class LobbyViewModel extends ChangeNotifier {
               id: p.id,
               name: p.name,
               seatIndex: p.seatIndex,
+              isReady: p.isReady,
               isBot: p.isBot,
             ))
         .toList();
   }
 
+  bool isBotPlayer(String playerId) => netService.isBotPlayer(playerId);
+
+  bool get allPlayersReady => netService.allPlayersReady;
+
+  void setReady(bool ready) => netService.sendReady(ready);
+
   Map<String, vmath.Quaternion> get playerOrientations => netService.playerOrientations;
+  Map<String, List<UnoCard>> get revealedHands => netService.revealedHands;
+
+  void sendHandReveal(List<UnoCard> cards) => netService.sendHandReveal(cards);
   List<DiscoveredRoom> get discoveredRooms => netService.discoveredRooms;
   bool get isDiscovering => netService.isDiscovering;
   GameStateSnapshot? get latestGameState => netService.latestGameState;
@@ -112,3 +123,64 @@ class LobbyViewModel extends ChangeNotifier {
     super.dispose();
   }
 }
+
+Map<String, T> _mapearPorRival<T>({
+  required List<PlayerModel> mesa,
+  required List<PlayerModel> jugadoresRed,
+  required String miId,
+  required Map<String, T> datosPorId,
+}) {
+  final Map<String, T> resultado = <String, T>{};
+  if (mesa.length <= 1 || datosPorId.isEmpty) return resultado;
+
+  final List<PlayerModel> rivalesMesa = mesa.sublist(1);
+  final List<PlayerModel> remotos = jugadoresRed.where((PlayerModel p) => p.id != miId).toList()
+    ..sort((PlayerModel a, PlayerModel b) => a.seatIndex.compareTo(b.seatIndex));
+
+  for (int i = 0; i < rivalesMesa.length; i++) {
+    final String idMesa = rivalesMesa[i].id;
+    final T? directa = datosPorId[idMesa];
+    if (directa != null) {
+      resultado[idMesa] = directa;
+    } else if (i < remotos.length) {
+      final T? porAsiento = datosPorId[remotos[i].id];
+      if (porAsiento != null) resultado[idMesa] = porAsiento;
+    }
+  }
+  return resultado;
+}
+
+/// Asigna a cada rival de la mesa la orientación de su teléfono.
+///
+/// - Si el rival de la mesa tiene el mismo id que un jugador de la red, se usa directamente.
+/// - Si no (por ejemplo, mientras la partida en red use jugadores de relleno),
+///   se emparejan por orden de asiento: el 1.º rival de la mesa con el 1.º
+///   jugador remoto, y así sucesivamente.
+///
+/// [mesa] tiene al jugador local en la posición 0, como en `VrTableScene`.
+Map<String, vmath.Quaternion> orientacionesDeRivales({
+  required List<PlayerModel> mesa,
+  required List<PlayerModel> jugadoresRed,
+  required String miId,
+  required Map<String, vmath.Quaternion> orientaciones,
+}) =>
+    _mapearPorRival<vmath.Quaternion>(
+      mesa: mesa,
+      jugadoresRed: jugadoresRed,
+      miId: miId,
+      datosPorId: orientaciones,
+    );
+
+/// Asigna a cada rival de la mesa las cartas que está mostrando al voltear su teléfono.
+Map<String, List<UnoCard>> manosReveladasDeRivales({
+  required List<PlayerModel> mesa,
+  required List<PlayerModel> jugadoresRed,
+  required String miId,
+  required Map<String, List<UnoCard>> manosReveladas,
+}) =>
+    _mapearPorRival<List<UnoCard>>(
+      mesa: mesa,
+      jugadoresRed: jugadoresRed,
+      miId: miId,
+      datosPorId: manosReveladas,
+    );
