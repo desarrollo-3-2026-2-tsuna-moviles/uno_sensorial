@@ -12,6 +12,8 @@ class ManoVrWidget extends StatefulWidget {
     required this.onPlayCard,
     this.isHandSelected = false,
     this.isFaceUp = true,
+    this.selectedCardId,
+    this.onSelectCard,
   });
 
   static const Size size = Size(380, 150);
@@ -22,6 +24,13 @@ class ManoVrWidget extends StatefulWidget {
 
   /// false cuando la mano está girada y se ve su reverso.
   final bool isFaceUp;
+
+  /// Modo controlado: si se pasa [onSelectCard], la carta seleccionada la decide
+  /// el ViewModel (así el botón "Lanzar Carta" y el gesto saben cuál lanzar).
+  final String? selectedCardId;
+  final void Function(UnoCard card)? onSelectCard;
+
+  bool get _isControlled => onSelectCard != null;
 
   @override
   State<ManoVrWidget> createState() => _ManoVrWidgetState();
@@ -61,7 +70,8 @@ class _ManoVrWidgetState extends State<ManoVrWidget> {
   }
 
   Widget _card(UnoCard card, double angle) {
-    final bool isSelected = _selectedCardId == card.id;
+    final String? selectedId = widget._isControlled ? widget.selectedCardId : _selectedCardId;
+    final bool isSelected = selectedId == card.id;
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Transform.rotate(
@@ -76,7 +86,9 @@ class _ManoVrWidgetState extends State<ManoVrWidget> {
           onTap: () {
             if (isSelected) {
               widget.onPlayCard(card);
-              setState(() => _selectedCardId = null);
+              if (!widget._isControlled) setState(() => _selectedCardId = null);
+            } else if (widget._isControlled) {
+              widget.onSelectCard!(card);
             } else {
               setState(() => _selectedCardId = card.id);
             }

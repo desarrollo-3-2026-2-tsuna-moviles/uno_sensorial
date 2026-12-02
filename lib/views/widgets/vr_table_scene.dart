@@ -5,7 +5,8 @@ import '../../models/player_model.dart';
 import '../vr/pseudo_view.dart';
 import '../vr/vr_room_painter.dart';
 import 'carta_uno_widget.dart';
-import 'mano_vr_widget.dart';
+import 'mano_local_widget.dart';
+import 'mano_remota_widget.dart';
 import 'table_geometry.dart';
 import 'vr_player_widgets.dart';
 
@@ -13,7 +14,8 @@ import 'vr_player_widgets.dart';
 /// iguales alrededor de la mesa y, delante del jugador, su mano de cartas.
 ///
 /// - `yaw`/`pitch`: giro de la cabeza (solo con la mano sin seleccionar).
-/// - `handRotation`: giro libre de la mano (solo con la mano seleccionada).
+/// - `handRotation`: giro libre de la mano local (RF-18).
+/// - `remoteOrientations`: orientación de cada rival por id, recibida por red (RF-19).
 class VrTableScene extends StatelessWidget {
   const VrTableScene({
     super.key,
@@ -27,6 +29,11 @@ class VrTableScene extends StatelessWidget {
     required this.isHandSelected,
     required this.onPlayCard,
     this.onDrawCard,
+    this.remoteOrientations = const <String, vmath.Quaternion>{},
+    this.remoteRevealedHands = const <String, List<UnoCard>>{},
+    this.selectedCardId,
+    this.onSelectCard,
+    this.isClockwise = true,
   });
 
   /// Jugadores en orden de asiento: el primero es el jugador local.
@@ -40,6 +47,19 @@ class VrTableScene extends StatelessWidget {
   final bool isHandSelected;
   final void Function(UnoCard card) onPlayCard;
   final VoidCallback? onDrawCard;
+
+  /// RF-19: orientación de cada rival (por id de jugador).
+  final Map<String, vmath.Quaternion> remoteOrientations;
+
+  /// Cartas reveladas por cada rival al voltear su teléfono hacia la mesa.
+  final Map<String, List<UnoCard>> remoteRevealedHands;
+
+  /// Selección controlada por el ViewModel (para "Lanzar Carta" y el gesto).
+  final String? selectedCardId;
+  final void Function(UnoCard card)? onSelectCard;
+
+  /// Sentido de juego (el indicador del centro gira hacia ese lado).
+  final bool isClockwise;
 
   @override
   Widget build(BuildContext context) {
@@ -71,8 +91,13 @@ class VrTableScene extends StatelessWidget {
               view,
               fan,
               1.0,
-              OpponentHandFan.size,
-              OpponentHandFan(cardCount: player.cardCount),
+              ManoRemotaWidget.size,
+              // RF-19: la mano del rival refleja la orientación de su teléfono.
+              ManoRemotaWidget(
+                cardCount: player.cardCount,
+                rotacion: remoteOrientations[player.id] ?? vmath.Quaternion.identity(),
+                revealedCards: remoteRevealedHands[player.id] ?? const <UnoCard>[],
+              ),
             ),
           ));
         }
@@ -97,15 +122,6 @@ class VrTableScene extends StatelessWidget {
       final double squash = (view.eyeHeight / center.forward).clamp(0.25, 1.0);
       final double centerScale = view.screenScale(center.forward, 1.25);
 
-      final bool faceUp = handRotation.rotated(vmath.Vector3(0, 0, 1)).z >= 0;
-      final double handScale = view.ui * (isHandSelected ? 1.1 : 1.0);
-      final vmath.Matrix4 handMatrix = vmath.Matrix4.identity()
-        ..setEntry(3, 2, 0.0012)
-        ..translateByDouble(0.0, isHandSelected ? -14.0 : 0.0, 0.0, 1.0)
-        ..rotateX(-0.45)
-        ..multiply(vmath.Matrix4.compose(vmath.Vector3.zero(), handRotation, vmath.Vector3(1, 1, 1)))
-        ..scaleByDouble(handScale, handScale, handScale, 1.0);
-
       return Stack(
         fit: StackFit.expand,
         children: <Widget>[
@@ -125,6 +141,7 @@ class VrTableScene extends StatelessWidget {
                     topCard: topCard,
                     rotationController: rotationController,
                     onDrawCard: onDrawCard,
+                    isClockwise: isClockwise,
                   ),
                 ),
               ),
@@ -132,21 +149,20 @@ class VrTableScene extends StatelessWidget {
 
           for (final ({double forward, Widget widget}) item in standing) item.widget,
 
-          // Mano local, delante del jugador
+          // RF-18: mano local, delante del jugador, con inclinación/rotación suavizada.
           Positioned(
             left: 0,
             right: 0,
             bottom: 6 * view.ui,
             child: Center(
-              child: Transform(
-                transform: handMatrix,
-                alignment: Alignment.bottomCenter,
-                child: ManoVrWidget(
-                  cards: players.isEmpty ? const <UnoCard>[] : players.first.cards,
-                  isHandSelected: isHandSelected,
-                  isFaceUp: faceUp,
-                  onPlayCard: onPlayCard,
-                ),
+              child: ManoLocalWidget(
+                cards: players.isEmpty ? const <UnoCard>[] : players.first.cards,
+                rotacion: handRotation,
+                escala: view.ui,
+                isHandSelected: isHandSelected,
+                onPlayCard: onPlayCard,
+                selectedCardId: selectedCardId,
+                onSelectCard: onSelectCard,
               ),
             ),
           ),
@@ -178,11 +194,17 @@ class VrTableScene extends StatelessWidget {
 }
 
 class _TableCenterPiece extends StatelessWidget {
-  const _TableCenterPiece({required this.topCard, required this.rotationController, this.onDrawCard});
+  const _TableCenterPiece({
+    required this.topCard,
+    required this.rotationController,
+    this.onDrawCard,
+    this.isClockwise = true,
+  });
 
   final UnoCard? topCard;
   final AnimationController rotationController;
   final VoidCallback? onDrawCard;
+  final bool isClockwise;
 
   static const double _w = 58;
   static const double _h = 86;
@@ -214,8 +236,9 @@ class _TableCenterPiece extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 18),
+        // RF-12 / RF-21: el indicador gira en el sentido de juego actual.
         RotationTransition(
-          turns: rotationController,
+          turns: isClockwise ? rotationController : ReverseAnimation(rotationController),
           child: Container(
             width: 44,
             height: 44,
@@ -224,7 +247,10 @@ class _TableCenterPiece extends StatelessWidget {
               color: Colors.black.withValues(alpha: 0.45),
               border: Border.all(color: Colors.amber, width: 2),
             ),
-            child: const Icon(Icons.sync, color: Colors.amberAccent, size: 26),
+            child: Transform.flip(
+              flipX: !isClockwise,
+              child: const Icon(Icons.sync, color: Colors.amberAccent, size: 26),
+            ),
           ),
         ),
         const SizedBox(width: 18),

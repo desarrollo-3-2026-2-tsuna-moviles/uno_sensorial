@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:uno_game/models/card_model.dart';
 import 'package:uno_game/services/lan_network_service.dart';
 import 'package:vector_math/vector_math_64.dart' as vmath;
 
@@ -280,5 +281,40 @@ void main() {
       expect(p1.latestGameState!.sequence, 4);
       expect(p1.latestGameState!.cardCounts['host_0'], 1);
     });
+  });
+
+  test('RF-28: sincroniza estado listo (isReady) de los clientes y allPlayersReady', () async {
+    final LanNetworkService p1 = await join('P1');
+    await waitFor(() => host.players.length == 2 && p1.players.length == 2);
+
+    expect(host.players.firstWhere((PlayerInfo p) => p.id == host.myPlayerId).isReady, isTrue);
+    expect(host.players.firstWhere((PlayerInfo p) => p.id == p1.myPlayerId).isReady, isFalse);
+    expect(host.allPlayersReady, isFalse);
+
+    p1.sendReady(true);
+    await waitFor(() => host.allPlayersReady);
+
+    expect(host.players.firstWhere((PlayerInfo p) => p.id == p1.myPlayerId).isReady, isTrue);
+    await waitFor(() => p1.players.firstWhere((PlayerInfo p) => p.id == p1.myPlayerId).isReady);
+    expect(p1.allPlayersReady, isTrue);
+  });
+
+  test('sendHandReveal sincroniza cartas mostradas al girar y las oculta al enviar lista vacía', () async {
+    final LanNetworkService p1 = await join('P1');
+    await waitFor(() => host.players.length == 2 && p1.players.length == 2);
+
+    const List<UnoCard> cartas = <UnoCard>[
+      UnoCard(id: 'c1', color: UnoColor.red, type: UnoType.number, number: 7),
+      UnoCard(id: 'c2', color: UnoColor.blue, type: UnoType.reverse),
+    ];
+
+    p1.sendHandReveal(cartas);
+    await waitFor(() => host.revealedHands[p1.myPlayerId]?.length == 2);
+    expect(host.revealedHands[p1.myPlayerId]!.first.id, 'c1');
+    expect(host.revealedHands[p1.myPlayerId]!.last.type, UnoType.reverse);
+
+    p1.sendHandReveal(const <UnoCard>[]);
+    await waitFor(() => !host.revealedHands.containsKey(p1.myPlayerId));
+    expect(host.revealedHands.containsKey(p1.myPlayerId), isFalse);
   });
 }
