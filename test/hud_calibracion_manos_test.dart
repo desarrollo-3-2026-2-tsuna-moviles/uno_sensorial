@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math';
+import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:uno_game/models/card_model.dart';
@@ -8,6 +9,8 @@ import 'package:uno_game/services/sensor_service.dart';
 import 'package:uno_game/viewmodels/game_3d_viewmodel.dart';
 import 'package:uno_game/viewmodels/gesture_viewmodel.dart';
 import 'package:uno_game/viewmodels/lobby_viewmodel.dart';
+import 'package:uno_game/viewmodels/sensor_viewmodel.dart';
+import 'package:uno_game/views/game_3d_table_view.dart';
 import 'package:uno_game/views/widgets/animacion_confirmacion.dart';
 import 'package:uno_game/views/widgets/hud_sensores_overlay.dart';
 import 'package:uno_game/views/widgets/mano_transformada.dart';
@@ -292,5 +295,41 @@ void main() {
 
     await tester.pumpAndSettle();
     expect(find.text('¡UNO!'), findsNothing);
+  });
+
+  testWidgets('Game3DTableView no muestra Reset, ignora arrastre táctil para simulación y sincroniza landscape', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(900, 480);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final Game3DViewModel game3DVM = Game3DViewModel()..setupSoloGame(botCount: 1, difficulty: 'Normal');
+    final SensorViewModel sensorVM = SensorViewModel();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Game3DTableView(
+          game3DViewModel: game3DVM,
+          sensorViewModel: sensorVM,
+          onExit: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('Reset'), findsNothing);
+    expect(sensorVM.currentOrientation, Orientation.landscape);
+
+    await tester.drag(find.byType(Game3DTableView), const Offset(80, 40), kind: PointerDeviceKind.touch);
+    await tester.pump();
+    expect(sensorVM.isSimulationMode, isFalse);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    game3DVM.dispose();
+    sensorVM.dispose();
   });
 }

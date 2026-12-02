@@ -1,3 +1,5 @@
+import 'dart:ui' show PointerDeviceKind;
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:vector_math/vector_math_64.dart' as vmath;
@@ -70,6 +72,9 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
       DeviceOrientation.landscapeLeft,
       DeviceOrientation.landscapeRight,
     ]);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.sensorViewModel.updateOrientation(Orientation.landscape);
+    });
 
     _rotationAnimationController = AnimationController(
       vsync: this,
@@ -138,26 +143,17 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
     });
   }
 
-  void _resetMouseRotation() {
-    setState(() {
-      _mousePitchDeg = 0.0;
-      _mouseRollDeg = 0.0;
-      _mouseYawDeg = 0.0;
-      _yawOffset = 0.0;
-      _pitchOffset = 0.0;
-      _frozenYaw = 0.0;
-      _frozenPitch = 0.0;
-      widget.sensorViewModel.updateSimulationAngles(0.0, 0.0, 0.0);
-      _handReference = _conjugate(widget.sensorViewModel.rotationQuaternion);
-    });
-  }
-
   /// RF-23: toma la orientación actual como punto cero al instante, sin pausar.
   /// También re-centra la vista y la mano para que todo quede recto.
   void _calibrar() {
+    final bool isMobile =
+        !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
+    if (isMobile && widget.sensorViewModel.isSimulationMode) {
+      widget.sensorViewModel.setSimulationMode(false);
+    }
     widget.sensorViewModel.calibrateCurrentPosition();
     setState(() {
-      if (widget.sensorViewModel.isSimulationMode) {
+      if (!isMobile && widget.sensorViewModel.isSimulationMode) {
         _mousePitchDeg = 0.0;
         _mouseRollDeg = 0.0;
         _mouseYawDeg = 0.0;
@@ -165,6 +161,8 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
       }
       _yawOffset = 0.0;
       _pitchOffset = 0.0;
+      _frozenYaw = 0.0;
+      _frozenPitch = 0.0;
       _handReference = _conjugate(widget.sensorViewModel.rotationQuaternion);
     });
   }
@@ -194,8 +192,9 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
       backgroundColor: Colors.black,
       body: GestureDetector(
         behavior: HitTestBehavior.opaque,
+        supportedDevices: const <PointerDeviceKind>{PointerDeviceKind.mouse, PointerDeviceKind.trackpad},
         onPanUpdate: _onMousePanUpdate,
-        onDoubleTap: _resetMouseRotation,
+        onDoubleTap: _calibrar,
         child: ListenableBuilder(
           listenable: Listenable.merge(<Listenable>[
             widget.game3DViewModel,
@@ -242,7 +241,6 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
                 GameHudOverlay(
                   game3DViewModel: widget.game3DViewModel,
                   onExit: widget.onExit,
-                  onResetMouseRotation: _resetMouseRotation,
                 ),
 
                 // RF-21 / RF-22: animación al confirmar Reversa o cantar ¡UNO!
