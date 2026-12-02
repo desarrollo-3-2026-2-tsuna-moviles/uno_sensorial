@@ -109,6 +109,24 @@ void main() {
       expect(vm.reverseCount, 0);
       expect(vm.unoCount, 0);
     });
+
+    test('setupMultiplayerGame ordena al jugador local primero y conserva nombres reales', () {
+      vm.setupMultiplayerGame(
+        <PlayerModel>[
+          PlayerModel(id: 'host_0', name: 'Laura', seatIndex: 0),
+          PlayerModel(id: 'player_1', name: 'Carlos', seatIndex: 1),
+          PlayerModel(id: 'player_2', name: 'Sofía', seatIndex: 2),
+        ],
+        localPlayerId: 'player_1',
+      );
+
+      expect(vm.isMultiplayer, isTrue);
+      expect(vm.players.map((PlayerModel p) => p.id), <String>['player_1', 'player_2', 'host_0']);
+      expect(vm.players.map((PlayerModel p) => p.name), <String>['Carlos', 'Sofía', 'Laura']);
+      expect(vm.localHand.length, 4);
+      expect(vm.players[1].cardCount, 4);
+      expect(vm.players[2].cardCount, 4);
+    });
   });
 
   group('orientacionesDeRivales (RF-19)', () {

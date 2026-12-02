@@ -138,6 +138,14 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
     _unoCount = 0;
   }
 
+  List<UnoCard> _manoInicialPrueba() => <UnoCard>[
+        const UnoCard(id: 'c1', color: UnoColor.red, type: UnoType.number, number: 7),
+        const UnoCard(id: 'c2', color: UnoColor.yellow, type: UnoType.drawTwo),
+        const UnoCard(id: 'c3', color: UnoColor.green, type: UnoType.number, number: 3),
+        // Reversa de prueba para poder probar el gesto de cambio de sentido (RF-21).
+        const UnoCard(id: 'c4', color: UnoColor.red, type: UnoType.reverse),
+      ];
+
   void setupSoloGame({required int botCount, required String difficulty}) {
     _resetLocalActionState();
     _isMultiplayer = false;
@@ -149,13 +157,7 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
       id: 'local_player',
       name: 'Tú',
       seatIndex: 0,
-      cards: <UnoCard>[
-        const UnoCard(id: 'c1', color: UnoColor.red, type: UnoType.number, number: 7),
-        const UnoCard(id: 'c2', color: UnoColor.yellow, type: UnoType.drawTwo),
-        const UnoCard(id: 'c3', color: UnoColor.green, type: UnoType.number, number: 3),
-        // Reversa de prueba para poder probar el gesto de cambio de sentido (RF-21).
-        const UnoCard(id: 'c4', color: UnoColor.red, type: UnoType.reverse),
-      ],
+      cards: _manoInicialPrueba(),
     ));
 
     for (int i = 1; i <= _botCount; i++) {
@@ -173,11 +175,36 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
     notifyListeners();
   }
 
-  void setupMultiplayerGame(List<PlayerModel> lanPlayers) {
+  void setupMultiplayerGame(List<PlayerModel> lanPlayers, {String? localPlayerId}) {
     _resetLocalActionState();
     _isMultiplayer = true;
     _players.clear();
-    _players.addAll(lanPlayers);
+
+    if (lanPlayers.isNotEmpty) {
+      final List<PlayerModel> ordenados = List<PlayerModel>.from(lanPlayers)
+        ..sort((PlayerModel a, PlayerModel b) => a.seatIndex.compareTo(b.seatIndex));
+      int localIdx = localPlayerId == null
+          ? 0
+          : ordenados.indexWhere((PlayerModel p) => p.id == localPlayerId);
+      if (localIdx < 0) localIdx = 0;
+
+      for (int offset = 0; offset < ordenados.length; offset++) {
+        final PlayerModel p = ordenados[(localIdx + offset) % ordenados.length];
+        final bool esLocal = offset == 0;
+        final List<UnoCard> cartas = p.cards.isNotEmpty
+            ? List<UnoCard>.from(p.cards)
+            : (esLocal ? _manoInicialPrueba() : _manoInicialPrueba());
+        _players.add(PlayerModel(
+          id: p.id,
+          name: p.name,
+          seatIndex: p.seatIndex,
+          isReady: p.isReady,
+          cards: cartas,
+          rotation: p.rotation,
+        ));
+      }
+    }
+
     _statusMessage = 'Modo Multijugador LAN (${_players.length} Jugadores)';
     notifyListeners();
   }

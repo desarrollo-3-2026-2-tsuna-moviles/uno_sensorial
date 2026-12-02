@@ -88,6 +88,7 @@ class OpponentHandFan extends StatelessWidget {
   Widget build(BuildContext context) {
     final bool mostrarFrente = isFaceUp && revealedCards.isNotEmpty;
     final int count = min(mostrarFrente ? revealedCards.length : cardCount, maxVisible);
+    final double step = count <= 1 ? 0 : min(0.14, 1.3 / (count - 1));
     return SizedBox.fromSize(
       size: size,
       child: Stack(
@@ -95,8 +96,8 @@ class OpponentHandFan extends StatelessWidget {
         children: <Widget>[
           for (int i = 0; i < count; i++)
             Transform.rotate(
-              angle: (i - (count - 1) / 2) * 0.17,
-              alignment: const Alignment(0, 2.0),
+              angle: (i - (count - 1) / 2) * step,
+              alignment: const Alignment(0, 2.4),
               child: CartaUnoWidget(
                 card: mostrarFrente
                     ? revealedCards[i]
