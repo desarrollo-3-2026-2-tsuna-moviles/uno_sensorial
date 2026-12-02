@@ -13,12 +13,16 @@ class PlayerInfo {
   bool isReady;
   vmath.Quaternion rotation;
 
+  /// RF-31: true cuando el jugador se desconectó en plena partida y un bot juega por él.
+  bool isBot;
+
   PlayerInfo({
     required this.id,
     required this.name,
     required this.seatIndex,
     this.isReady = false,
     vmath.Quaternion? rotation,
+    this.isBot = false,
   }) : rotation = rotation ?? vmath.Quaternion.identity();
 
   Map<String, dynamic> toJson() => <String, dynamic>{
@@ -26,6 +30,7 @@ class PlayerInfo {
         'name': name,
         'seatIndex': seatIndex,
         'isReady': isReady,
+        'isBot': isBot,
       };
 
   factory PlayerInfo.fromJson(Map<String, dynamic> json) => PlayerInfo(
@@ -33,7 +38,33 @@ class PlayerInfo {
         name: json['name'] as String,
         seatIndex: json['seatIndex'] as int,
         isReady: json['isReady'] as bool? ?? false,
+        isBot: json['isBot'] == true,
       );
+}
+
+/// RF-31: aviso de desconexión que la interfaz muestra como alerta.
+class DisconnectionEvent {
+  final String playerId;
+  final String playerName;
+
+  /// true si un bot tomó el lugar del jugador (la partida sigue).
+  final bool replacedByBot;
+
+  /// true si el que se perdió fue el anfitrión (solo lo recibe un cliente).
+  final bool hostLost;
+
+  const DisconnectionEvent({
+    required this.playerId,
+    required this.playerName,
+    this.replacedByBot = false,
+    this.hostLost = false,
+  });
+
+  String get message {
+    if (hostLost) return 'Se perdió la conexión con el anfitrión';
+    if (replacedByBot) return '$playerName se desconectó. Un bot juega por él';
+    return '$playerName salió de la sala';
+  }
 }
 
 /// Sala anunciada en la red local mediante difusión UDP (RF-26).
@@ -194,6 +225,13 @@ class LanNetworkService extends ChangeNotifier {
   static const Duration discoveryBroadcastInterval = Duration(seconds: 1);
   static const Duration discoveryRoomTtl = Duration(seconds: 5);
 
+  /// RF-31: cada cuánto se envía un ping por el WebSocket. Si no llega respuesta,
+  /// el socket se cierra solo y se detecta la desconexión (p. ej. el celular perdió el Wi-Fi).
+  static const Duration heartbeatInterval = Duration(seconds: 2);
+
+  /// RF-31: tiempo que espera un bot antes de jugar su turno (para que se vea la jugada).
+  static const Duration botTurnDelay = Duration(milliseconds: 1200);
+
   /// Tipos de acción válidos de un cliente hacia el host (RF-29 / §3.1.4).
   static const Set<String> clientGameActions = <String>{
     'jugar_carta',
@@ -228,6 +266,13 @@ class LanNetworkService extends ChangeNotifier {
   final StreamController<GameStateSnapshot> _gameStateController =
       StreamController<GameStateSnapshot>.broadcast();
   GameStateSnapshot? _latestGameState;
+
+  /// RF-31: alertas de desconexión para la interfaz.
+  final StreamController<DisconnectionEvent> _disconnectionController =
+      StreamController<DisconnectionEvent>.broadcast();
+
+  /// RF-31: turno pendiente de un bot (solo host).
+  Timer? _botTurnTimer;
 
   /// Sockets de los clientes conectados (solo host), indexados por id de jugador.
   final Map<String, WebSocket> _hostSockets = <String, WebSocket>{};
@@ -265,6 +310,15 @@ class LanNetworkService extends ChangeNotifier {
   Stream<GameActionMessage> get gameActions => _gameActionController.stream;
   Stream<GameStateSnapshot> get gameStates => _gameStateController.stream;
   GameStateSnapshot? get latestGameState => _latestGameState;
+  Stream<DisconnectionEvent> get disconnections => _disconnectionController.stream;
+
+  /// RF-31: true si el jugador con [playerId] está siendo controlado por un bot.
+  bool isBotPlayer(String playerId) {
+    for (final PlayerInfo p in _players) {
+      if (p.id == playerId) return p.isBot;
+    }
+    return false;
+  }
 
   LanNetworkService() {
     fetchLocalIp();
@@ -474,6 +528,7 @@ class LanNetworkService extends ChangeNotifier {
     }
     final String clientId = 'player_${_nextClientNumber++}';
     _hostSockets[clientId] = socket;
+    socket.pingInterval = heartbeatInterval; // RF-31: detectar celulares que se caen sin cerrar
     final PlayerInfo newPlayer = PlayerInfo(
       id: clientId,
       name: 'Jugador ${newSeatIndex + 1}',
@@ -501,11 +556,7 @@ class LanNetworkService extends ChangeNotifier {
         // Solo limpiar si este socket sigue registrado (stopService ya pudo haberlo cerrado).
         if (_hostSockets[clientId] != socket) return;
         _hostSockets.remove(clientId);
-        _players.removeWhere((PlayerInfo p) => p.id == clientId);
-        _playerOrientations.remove(clientId);
-        _revealedHands.remove(clientId);
-        _broadcastRoomState();
-        notifyListeners();
+        _handleClientLeft(clientId);
       },
       onError: (_) {
         // onDone se dispara después y hace la limpieza.
@@ -515,6 +566,65 @@ class LanNetworkService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// RF-31: un cliente se fue. En la sala de espera simplemente sale de la lista;
+  /// con la partida empezada conserva su asiento y lo reemplaza un bot.
+  void _handleClientLeft(String clientId) {
+    PlayerInfo? player;
+    for (final PlayerInfo p in _players) {
+      if (p.id == clientId) player = p;
+    }
+    if (player == null) return;
+
+    if (!_gameStarted) {
+      _players.remove(player);
+      _playerOrientations.remove(clientId);
+      _revealedHands.remove(clientId);
+      _broadcastRoomState();
+      _broadcastToClients(jsonEncode(<String, dynamic>{
+        'type': 'jugador_desconectado',
+        'playerId': clientId,
+        'name': player.name,
+        'replacedByBot': false,
+      }));
+      _emitDisconnection(DisconnectionEvent(playerId: clientId, playerName: player.name));
+      notifyListeners();
+      return;
+    }
+
+    player.isBot = true;
+    _playerOrientations[clientId] = vmath.Quaternion.identity();
+    if (_revealedHands.remove(clientId) != null) {
+      _broadcastToClients(jsonEncode(<String, dynamic>{
+        'type': 'hand_reveal',
+        'playerId': clientId,
+        'cards': <dynamic>[],
+      }));
+    }
+    _broadcastRoomState();
+    _broadcastToClients(jsonEncode(<String, dynamic>{
+      'type': 'jugador_desconectado',
+      'playerId': clientId,
+      'name': player.name,
+      'replacedByBot': true,
+    }));
+    _emitDisconnection(DisconnectionEvent(
+      playerId: clientId,
+      playerName: player.name,
+      replacedByBot: true,
+    ));
+
+    // Si justo era el turno del jugador que se fue, el bot juega con el último estado.
+    final GameStateSnapshot? state = _latestGameState;
+    if (state != null && _lastHandsByPlayerId != null) {
+      _scheduleBotTurn(state, _lastHandsByPlayerId!);
+    }
+    notifyListeners();
+  }
+
+  void _emitDisconnection(DisconnectionEvent event) {
+    if (!_disposed) _disconnectionController.add(event);
+  }
+
   /// RF-27: Unirse a una sala escribiendo la IP del host.
   Future<bool> connectToHost(String hostIp, {String playerName = 'Jugador', int port = defaultPort}) async {
     try {
@@ -522,7 +632,9 @@ class LanNetworkService extends ChangeNotifier {
 
       _isHost = false;
       final String wsUrl = 'ws://$hostIp:$port';
-      _clientSocket = await WebSocket.connect(wsUrl).timeout(const Duration(seconds: 5));
+      final WebSocket socket = await WebSocket.connect(wsUrl).timeout(const Duration(seconds: 5));
+      socket.pingInterval = heartbeatInterval; // RF-31
+      _clientSocket = socket;
 
       _isConnected = true;
 
@@ -533,17 +645,27 @@ class LanNetworkService extends ChangeNotifier {
       };
       _clientSocket!.add(jsonEncode(joinPayload));
 
-      _clientSocket!.listen(
+      socket.listen(
         (dynamic data) {
           _processReceivedMessage(data as String);
         },
         onDone: () {
+          // Si stopService ya soltó este socket, la salida fue voluntaria: no hay alerta.
+          if (_clientSocket != socket) return;
+          _clientSocket = null;
           _isConnected = false;
+          _gameStarted = false;
+          stopMotionSync();
+          // RF-31: se cayó el anfitrión (o el Wi-Fi de este celular).
+          _emitDisconnection(DisconnectionEvent(
+            playerId: _players.isNotEmpty ? _players.first.id : 'host_0',
+            playerName: _players.isNotEmpty ? _players.first.name : 'Anfitrión',
+            hostLost: true,
+          ));
           notifyListeners();
         },
         onError: (dynamic error) {
-          _isConnected = false;
-          notifyListeners();
+          // onDone se dispara después y avisa la desconexión.
         },
       );
 
@@ -641,6 +763,24 @@ class LanNetworkService extends ChangeNotifier {
       _updatePlayersFromList(msg['players'] as List<dynamic>);
     } else if (type == 'room_state') {
       _updatePlayersFromList(msg['players'] as List<dynamic>);
+    } else if (type == 'jugador_desconectado') {
+      // RF-31: el host avisa que un jugador salió o fue reemplazado por un bot.
+      final Object? id = msg['playerId'];
+      final Object? name = msg['name'];
+      if (id is! String || name is! String) return;
+      final bool replacedByBot = msg['replacedByBot'] != false;
+      if (replacedByBot) {
+        _playerOrientations[id] = vmath.Quaternion.identity();
+      } else {
+        _playerOrientations.remove(id);
+      }
+      _revealedHands.remove(id);
+      _emitDisconnection(DisconnectionEvent(
+        playerId: id,
+        playerName: name,
+        replacedByBot: replacedByBot,
+      ));
+      notifyListeners();
     } else if (type == 'start_game') {
       _gameStarted = true;
       notifyListeners();
@@ -770,6 +910,9 @@ class LanNetworkService extends ChangeNotifier {
     Map<String, List<Map<String, dynamic>>>? handsByPlayerId,
   }) {
     if (!_isHost) return;
+    if (handsByPlayerId != null) {
+      _lastHandsByPlayerId = handsByPlayerId;
+    }
     final List<Map<String, dynamic>>? hostHand = handsByPlayerId?[_myPlayerId];
     final GameStateSnapshot hostState = hostHand != null ? state.copyWithHand(hostHand) : state;
     _latestGameState = hostState;
@@ -783,7 +926,106 @@ class LanNetworkService extends ChangeNotifier {
         socket.add(jsonEncode(clientState.toJson()));
       } catch (_) {}
     });
+
+    // RF-31: si el turno es de un jugador reemplazado por bot, el host juega por él.
+    if (handsByPlayerId != null) {
+      _scheduleBotTurn(state, handsByPlayerId);
+    }
     notifyListeners();
+  }
+
+  /// Últimas manos enviadas (solo host): el bot las necesita para elegir su carta.
+  Map<String, List<Map<String, dynamic>>>? _lastHandsByPlayerId;
+
+  /// RF-31: si el turno actual es de un bot, programa su jugada. La jugada entra por
+  /// el mismo stream [gameActions] que usan los jugadores reales, así el motor de
+  /// reglas no tiene que saber si la acción viene de una persona o de un bot.
+  void _scheduleBotTurn(GameStateSnapshot state, Map<String, List<Map<String, dynamic>>> hands) {
+    _botTurnTimer?.cancel();
+    _botTurnTimer = null;
+    if (state.winnerId != null) return;
+
+    PlayerInfo? bot;
+    for (final PlayerInfo p in _players) {
+      if (p.seatIndex == state.currentTurnSeat && p.isBot) bot = p;
+    }
+    if (bot == null) return;
+
+    final String botId = bot.id;
+    final List<Map<String, dynamic>> hand = hands[botId] ?? <Map<String, dynamic>>[];
+    final Map<String, dynamic>? top = state.topCard;
+
+    _botTurnTimer = Timer(botTurnDelay, () {
+      _botTurnTimer = null;
+      if (_disposed || !_isHost || !isBotPlayer(botId)) return;
+      final GameActionMessage action = chooseBotAction(botId, hand, top);
+      _gameActionController.add(action);
+      if (action.type == 'jugar_carta' && hand.length == 2) {
+        _gameActionController.add(GameActionMessage(playerId: botId, type: 'cantar_uno'));
+      }
+    });
+  }
+
+  /// RF-31: estrategia simple del bot de reemplazo. Juega la primera carta válida
+  /// (mismo color, mismo número/símbolo o comodín); si no tiene, roba.
+  /// Si juega un comodín, elige el color que más tiene en la mano.
+  static GameActionMessage chooseBotAction(
+    String botId,
+    List<Map<String, dynamic>> hand,
+    Map<String, dynamic>? top,
+  ) {
+    Map<String, dynamic>? wildCard;
+    for (final Map<String, dynamic> card in hand) {
+      if (card['color'] == 'wild') {
+        wildCard ??= card; // los comodines se guardan para el final
+      } else if (_canPlayOn(card, top)) {
+        return GameActionMessage(
+          playerId: botId,
+          type: 'jugar_carta',
+          payload: <String, dynamic>{'cardId': card['id']},
+        );
+      }
+    }
+
+    if (wildCard != null) {
+      return GameActionMessage(
+        playerId: botId,
+        type: 'jugar_carta',
+        payload: <String, dynamic>{
+          'cardId': wildCard['id'],
+          'color': _mostCommonColor(hand),
+        },
+      );
+    }
+
+    return GameActionMessage(playerId: botId, type: 'robar_carta');
+  }
+
+  static bool _canPlayOn(Map<String, dynamic> card, Map<String, dynamic>? top) {
+    if (top == null) return true;
+    final Object? topColor = top['chosenColor'] ?? top['color'];
+    if (topColor == 'wild') return true;
+    if (card['color'] == topColor) return true;
+    final Object? type = card['type'];
+    if (type == 'number') {
+      return top['type'] == 'number' && card['number'] == top['number'];
+    }
+    return type != null && type == top['type'];
+  }
+
+  static String _mostCommonColor(List<Map<String, dynamic>> hand) {
+    final Map<String, int> counts = <String, int>{'red': 0, 'blue': 0, 'green': 0, 'yellow': 0};
+    for (final Map<String, dynamic> card in hand) {
+      final Object? color = card['color'];
+      if (color is String && counts.containsKey(color)) {
+        counts[color] = counts[color]! + 1;
+      }
+    }
+    String best = 'red';
+    counts.forEach((String color, int count) {
+      if (count > counts[best]!) best = color;
+    });
+    return best;
   }
 
   /// El host le avisa a todos los clientes que la partida comenzó
@@ -864,6 +1106,9 @@ class LanNetworkService extends ChangeNotifier {
 
   Future<void> stopService() async {
     stopMotionSync();
+    _botTurnTimer?.cancel();
+    _botTurnTimer = null;
+    _lastHandsByPlayerId = null;
     _stopDiscoveryBeacon();
     stopRoomDiscovery();
     _gameStarted = false;
@@ -876,8 +1121,10 @@ class LanNetworkService extends ChangeNotifier {
       } catch (_) {}
     }
 
-    await _clientSocket?.close();
+    // Se suelta antes de cerrar para que su onDone sepa que fue una salida voluntaria.
+    final WebSocket? clientSocket = _clientSocket;
     _clientSocket = null;
+    await clientSocket?.close();
 
     await _server?.close(force: true);
     _server = null;
@@ -904,6 +1151,7 @@ class LanNetworkService extends ChangeNotifier {
     stopService();
     _gameActionController.close();
     _gameStateController.close();
+    _disconnectionController.close();
     super.dispose();
   }
 }

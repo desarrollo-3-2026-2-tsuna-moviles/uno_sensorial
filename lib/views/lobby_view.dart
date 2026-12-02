@@ -229,7 +229,7 @@ class _LobbyViewState extends State<LobbyView> {
                                 child: Text('${player.seatIndex + 1}'),
                               ),
                               title: Text(
-                                '${player.name} ${player.id == widget.lobbyViewModel.myPlayerId ? "(Tú)" : ""}',
+                                '${player.name} ${player.id == widget.lobbyViewModel.myPlayerId ? "(Tú)" : ""}${player.isBot ? " 🤖 Bot" : ""}',
                                 style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
                               ),
                               subtitle: Text('Asiento: ${player.seatIndex + 1}'),

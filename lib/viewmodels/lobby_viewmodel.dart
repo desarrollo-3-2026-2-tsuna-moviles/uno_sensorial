@@ -29,9 +29,12 @@ class LobbyViewModel extends ChangeNotifier {
               name: p.name,
               seatIndex: p.seatIndex,
               isReady: p.isReady,
+              isBot: p.isBot,
             ))
         .toList();
   }
+
+  bool isBotPlayer(String playerId) => netService.isBotPlayer(playerId);
 
   bool get allPlayersReady => netService.allPlayersReady;
 
@@ -46,6 +49,9 @@ class LobbyViewModel extends ChangeNotifier {
   GameStateSnapshot? get latestGameState => netService.latestGameState;
   Stream<GameActionMessage> get gameActions => netService.gameActions;
   Stream<GameStateSnapshot> get gameStates => netService.gameStates;
+
+  /// RF-31: alertas de jugadores desconectados (o del anfitrión perdido).
+  Stream<DisconnectionEvent> get disconnections => netService.disconnections;
 
   Future<bool> startRoomDiscovery() => netService.startRoomDiscovery();
 

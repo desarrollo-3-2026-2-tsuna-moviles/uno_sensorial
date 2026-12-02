@@ -44,7 +44,7 @@ class PlayerNameplate extends StatelessWidget {
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  player.name,
+                  player.isBot ? '${player.name} 🤖' : player.name, // RF-31
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),

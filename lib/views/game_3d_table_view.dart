@@ -244,9 +244,25 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
           ]),
           builder: (BuildContext context, Widget? child) {
             final List<PlayerModel> players = widget.game3DViewModel.players;
-            final List<PlayerModel> seated = players.isNotEmpty
+            final LobbyViewModel? lobby = widget.lobbyViewModel;
+            final List<PlayerModel> baseSeated = players.isNotEmpty
                 ? players
                 : <PlayerModel>[PlayerModel(id: 'me', name: 'Tú', seatIndex: 0)];
+            final List<PlayerModel> seated = lobby == null
+                ? baseSeated
+                : baseSeated.map((PlayerModel p) {
+                    final bool isBot = lobby.isBotPlayer(p.id);
+                    if (isBot == p.isBot) return p;
+                    return PlayerModel(
+                      id: p.id,
+                      name: p.name,
+                      seatIndex: p.seatIndex,
+                      cards: p.cards,
+                      isReady: p.isReady,
+                      rotation: p.rotation,
+                      isBot: isBot,
+                    );
+                  }).toList();
 
             final look = _currentLook();
             final vmath.Quaternion handQ = _currentHandRotation();

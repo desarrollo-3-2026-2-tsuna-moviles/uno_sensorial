@@ -249,7 +249,7 @@ class _OpponentHand3D extends StatelessWidget {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
             decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(8)),
-            child: Text(player.name, style: const TextStyle(color: Colors.amberAccent, fontSize: 11)),
+            child: Text(player.isBot ? '${player.name} 🤖' : player.name, style: const TextStyle(color: Colors.amberAccent, fontSize: 11)),
           ),
           const SizedBox(height: 4),
           Transform(
