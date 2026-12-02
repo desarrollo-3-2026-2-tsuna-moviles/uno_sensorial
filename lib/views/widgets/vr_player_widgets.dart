@@ -4,11 +4,11 @@ import '../../models/card_model.dart';
 import '../../models/player_model.dart';
 import 'carta_uno_widget.dart';
 
-/// Placa de un rival: avatar, nombre y número de cartas.
+/// Placa de un rival: avatar y nombre.
 class PlayerNameplate extends StatelessWidget {
   const PlayerNameplate({super.key, required this.player, required this.isCurrentTurn});
 
-  static const Size size = Size(128, 64);
+  static const Size size = Size(128, 44);
 
   final PlayerModel player;
   final bool isCurrentTurn;
@@ -51,15 +51,6 @@ class PlayerNameplate extends StatelessWidget {
                 ),
               ),
             ],
-          ),
-          const SizedBox(height: 4),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
-            decoration: BoxDecoration(color: Colors.amberAccent, borderRadius: BorderRadius.circular(8)),
-            child: Text(
-              '${player.cardCount} cartas',
-              style: const TextStyle(color: Colors.black, fontWeight: FontWeight.w900, fontSize: 10),
-            ),
           ),
         ],
       ),
