@@ -7,7 +7,7 @@ import 'package:vector_math/vector_math_64.dart' as vmath;
 /// Modelo de información de jugador transmitido por la red LAN
 class PlayerInfo {
   final String id;
-  final String name;
+  String name; // RF-28: el host lo actualiza cuando el cliente envía su nombre
   final int seatIndex;
   vmath.Quaternion rotation;
 
@@ -35,9 +35,23 @@ class PlayerInfo {
 class LanNetworkService extends ChangeNotifier {
   static const int defaultPort = 4040;
 
+  /// RF-29/RF-30: Frecuencia de sincronización de vectores = 20 Hz (1000 ms / 20 = 50 ms)
+  static const int syncIntervalMs = 50;
+  Timer? _syncTimer;
+
+  /// Se vuelve true cuando el host inicia la partida (se avisa a todos los clientes)
+  bool _gameStarted = false;
+
   HttpServer? _server;
   WebSocket? _clientSocket;
-  final List<WebSocket> _hostSockets = <WebSocket>[];
+
+  /// Sockets de los clientes conectados (solo host), indexados por id de jugador.
+  final Map<String, WebSocket> _hostSockets = <String, WebSocket>{};
+
+  /// Contador incremental para ids de cliente: nunca se reutiliza un id dentro de una sala.
+  int _nextClientNumber = 1;
+
+  bool _disposed = false;
 
   String _localIp = 'Obteniendo IP...';
   bool _isHost = false;
@@ -53,6 +67,7 @@ class LanNetworkService extends ChangeNotifier {
   bool get isConnected => _isConnected;
   String get myPlayerId => _myPlayerId;
   int get mySeatIndex => _mySeatIndex;
+  bool get gameStarted => _gameStarted;
   List<PlayerInfo> get players => List<PlayerInfo>.unmodifiable(_players);
   Map<String, vmath.Quaternion> get playerOrientations => Map<String, vmath.Quaternion>.unmodifiable(_playerOrientations);
 
@@ -69,7 +84,7 @@ class LanNetworkService extends ChangeNotifier {
 
       for (final NetworkInterface interface in interfaces) {
         for (final InternetAddress address in interface.addresses) {
-          if (!address.isLoopback && address.address.startsWith('192.168.') || address.address.startsWith('10.')) {
+          if (!address.isLoopback && _isPrivateLanAddress(address.address)) {
             _localIp = address.address;
             notifyListeners();
             return _localIp;
@@ -91,7 +106,18 @@ class LanNetworkService extends ChangeNotifier {
     return _localIp;
   }
 
-  Future<bool> startHost({int port = defaultPort}) async {
+  /// Rangos privados RFC 1918: 10.0.0.0/8, 172.16.0.0/12 y 192.168.0.0/16.
+  static bool _isPrivateLanAddress(String ip) {
+    final List<String> parts = ip.split('.');
+    if (parts.length != 4) return false;
+    final int? a = int.tryParse(parts[0]);
+    final int? b = int.tryParse(parts[1]);
+    if (a == null || b == null) return false;
+    return a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168);
+  }
+
+  /// RF-25: Crear sala. Este celular se vuelve el servidor (host).
+  Future<bool> startHost({String playerName = 'Anfitrión', int port = defaultPort}) async {
     try {
       await stopService();
 
@@ -103,11 +129,12 @@ class LanNetworkService extends ChangeNotifier {
 
       final PlayerInfo hostPlayer = PlayerInfo(
         id: _myPlayerId,
-        name: 'Jugador 1 (Host)',
+        name: playerName,
         seatIndex: 0,
       );
       _players.clear();
       _players.add(hostPlayer);
+      _nextClientNumber = 1;
       _playerOrientations[_myPlayerId] = vmath.Quaternion.identity();
 
       _server!.listen((HttpRequest request) async {
@@ -129,10 +156,14 @@ class LanNetworkService extends ChangeNotifier {
   }
 
   void _handleNewClientConnection(WebSocket socket) {
-    _hostSockets.add(socket);
-
-    final int newSeatIndex = _players.length;
-    final String clientId = 'player_$newSeatIndex';
+    // El asiento es el primer índice libre; el id es único aunque otros jugadores hayan salido.
+    final Set<int> takenSeats = _players.map((PlayerInfo p) => p.seatIndex).toSet();
+    int newSeatIndex = 1;
+    while (takenSeats.contains(newSeatIndex)) {
+      newSeatIndex++;
+    }
+    final String clientId = 'player_${_nextClientNumber++}';
+    _hostSockets[clientId] = socket;
     final PlayerInfo newPlayer = PlayerInfo(
       id: clientId,
       name: 'Jugador ${newSeatIndex + 1}',
@@ -154,24 +185,27 @@ class LanNetworkService extends ChangeNotifier {
 
     socket.listen(
       (dynamic data) {
-        _processReceivedMessage(data as String);
+        _processReceivedMessage(data as String, fromClientId: clientId);
       },
       onDone: () {
-        _hostSockets.remove(socket);
+        // Solo limpiar si este socket sigue registrado (stopService ya pudo haberlo cerrado).
+        if (_hostSockets[clientId] != socket) return;
+        _hostSockets.remove(clientId);
         _players.removeWhere((PlayerInfo p) => p.id == clientId);
         _playerOrientations.remove(clientId);
         _broadcastRoomState();
         notifyListeners();
       },
       onError: (_) {
-        _hostSockets.remove(socket);
+        // onDone se dispara después y hace la limpieza.
       },
     );
 
     notifyListeners();
   }
 
-  Future<bool> connectToHost(String hostIp, {int port = defaultPort}) async {
+  /// RF-27: Unirse a una sala escribiendo la IP del host.
+  Future<bool> connectToHost(String hostIp, {String playerName = 'Jugador', int port = defaultPort}) async {
     try {
       await stopService();
 
@@ -180,6 +214,13 @@ class LanNetworkService extends ChangeNotifier {
       _clientSocket = await WebSocket.connect(wsUrl).timeout(const Duration(seconds: 5));
 
       _isConnected = true;
+
+      // RF-28: Le enviamos al host nuestro nombre para que aparezca en el lobby
+      final Map<String, dynamic> joinPayload = <String, dynamic>{
+        'type': 'join',
+        'name': playerName,
+      };
+      _clientSocket!.add(jsonEncode(joinPayload));
 
       _clientSocket!.listen(
         (dynamic data) {
@@ -205,36 +246,98 @@ class LanNetworkService extends ChangeNotifier {
     }
   }
 
-  void _processReceivedMessage(String jsonStr) {
+  /// Largo máximo del nombre que un cliente puede enviar al unirse.
+  static const int maxNameLength = 20;
+
+  /// Punto de entrada de todos los mensajes. [fromClientId] solo viene cuando
+  /// el host recibe desde el socket de un cliente.
+  void _processReceivedMessage(String jsonStr, {String? fromClientId}) {
     try {
-      final Map<String, dynamic> msg = jsonDecode(jsonStr) as Map<String, dynamic>;
-      final String type = msg['type'] as String;
+      final Object? decoded = jsonDecode(jsonStr);
+      if (decoded is! Map<String, dynamic>) return;
+      final Object? type = decoded['type'];
+      if (type is! String) return;
 
-      if (type == 'init') {
-        _myPlayerId = msg['playerId'] as String;
-        _mySeatIndex = msg['seatIndex'] as int;
-        _updatePlayersFromList(msg['players'] as List<dynamic>);
-      } else if (type == 'room_state') {
-        _updatePlayersFromList(msg['players'] as List<dynamic>);
-      } else if (type == 'motion') {
-        final String senderId = msg['playerId'] as String;
-        final double x = (msg['x'] as num).toDouble();
-        final double y = (msg['y'] as num).toDouble();
-        final double z = (msg['z'] as num).toDouble();
-        final double w = (msg['w'] as num).toDouble();
-
-        _playerOrientations[senderId] = vmath.Quaternion(x, y, z, w);
-
-        if (_isHost) {
-          _broadcastToClients(jsonStr, excludeSenderId: senderId);
-        }
-
-        notifyListeners();
+      if (fromClientId != null) {
+        if (_isHost) _handleMessageFromClient(type, decoded, fromClientId);
+      } else if (!_isHost) {
+        _handleMessageFromHost(type, decoded);
       }
     } catch (e) {
       debugPrint('Error procesando mensaje JSON: $e');
     }
   }
+
+  /// Host: un cliente solo puede enviar su nombre ('join') y su movimiento ('motion').
+  /// Cualquier otro tipo (init, room_state, start_game...) se ignora: solo el host los emite.
+  void _handleMessageFromClient(String type, Map<String, dynamic> msg, String clientId) {
+    if (type == 'join') {
+      final String? name = _sanitizeName(msg['name']);
+      if (name == null) return;
+      for (final PlayerInfo p in _players) {
+        if (p.id == clientId) p.name = name;
+      }
+      _broadcastRoomState();
+      notifyListeners();
+    } else if (type == 'motion') {
+      // El remitente es siempre el dueño del socket, nunca el 'playerId' que diga el mensaje.
+      final vmath.Quaternion? q = _parseQuaternion(msg);
+      if (q == null) return;
+      _playerOrientations[clientId] = q;
+      _broadcastToClients(jsonEncode(_motionPayload(clientId, q)), excludeSenderId: clientId);
+      notifyListeners();
+    }
+  }
+
+  /// Cliente: mensajes que solo el host puede enviar.
+  void _handleMessageFromHost(String type, Map<String, dynamic> msg) {
+    if (type == 'init') {
+      _myPlayerId = msg['playerId'] as String;
+      _mySeatIndex = msg['seatIndex'] as int;
+      _updatePlayersFromList(msg['players'] as List<dynamic>);
+    } else if (type == 'room_state') {
+      _updatePlayersFromList(msg['players'] as List<dynamic>);
+    } else if (type == 'start_game') {
+      _gameStarted = true;
+      notifyListeners();
+    } else if (type == 'motion') {
+      final Object? senderId = msg['playerId'];
+      // Ignorar ecos de nuestro propio movimiento: la orientación local es la fuente de verdad.
+      if (senderId is! String || senderId == _myPlayerId) return;
+      final vmath.Quaternion? q = _parseQuaternion(msg);
+      if (q == null) return;
+      _playerOrientations[senderId] = q;
+      notifyListeners();
+    }
+  }
+
+  static String? _sanitizeName(Object? raw) {
+    if (raw is! String) return null;
+    final String name = raw.replaceAll(RegExp(r'[\x00-\x1F\x7F]'), '').trim();
+    if (name.isEmpty) return null;
+    return name.length > maxNameLength ? name.substring(0, maxNameLength) : name;
+  }
+
+  static vmath.Quaternion? _parseQuaternion(Map<String, dynamic> msg) {
+    final List<double> c = <double>[];
+    for (final String k in const <String>['x', 'y', 'z', 'w']) {
+      final Object? v = msg[k];
+      if (v is! num || !v.isFinite) return null;
+      c.add(v.toDouble());
+    }
+    final vmath.Quaternion q = vmath.Quaternion(c[0], c[1], c[2], c[3]);
+    if (q.length < 1e-6) return null;
+    return q..normalize();
+  }
+
+  static Map<String, dynamic> _motionPayload(String playerId, vmath.Quaternion q) => <String, dynamic>{
+        'type': 'motion',
+        'playerId': playerId,
+        'x': q.x,
+        'y': q.y,
+        'z': q.z,
+        'w': q.w,
+      };
 
   void _updatePlayersFromList(List<dynamic> listJson) {
     _players.clear();
@@ -253,22 +356,36 @@ class LanNetworkService extends ChangeNotifier {
 
     _playerOrientations[_myPlayerId] = q;
 
-    final Map<String, dynamic> motionPayload = <String, dynamic>{
-      'type': 'motion',
-      'playerId': _myPlayerId,
-      'x': q.x,
-      'y': q.y,
-      'z': q.z,
-      'w': q.w,
-    };
-
-    final String jsonStr = jsonEncode(motionPayload);
+    final String jsonStr = jsonEncode(_motionPayload(_myPlayerId, q));
 
     if (_isHost) {
       _broadcastToClients(jsonStr);
     } else {
       _clientSocket?.add(jsonStr);
     }
+  }
+
+  /// El host le avisa a todos los clientes que la partida comenzó
+  void sendStartGame() {
+    if (!_isHost) return;
+    _gameStarted = true;
+    final Map<String, dynamic> payload = <String, dynamic>{'type': 'start_game'};
+    _broadcastToClients(jsonEncode(payload));
+    notifyListeners();
+  }
+
+  /// RF-29/RF-30: Envía la orientación del celular (cuaternión) 20 veces por segundo.
+  /// [leerRotacion] es una función que devuelve la rotación actual del sensor.
+  void startMotionSync(vmath.Quaternion Function() leerRotacion) {
+    stopMotionSync();
+    _syncTimer = Timer.periodic(const Duration(milliseconds: syncIntervalMs), (_) {
+      sendLocalMotion(leerRotacion());
+    });
+  }
+
+  void stopMotionSync() {
+    _syncTimer?.cancel();
+    _syncTimer = null;
   }
 
   void _broadcastRoomState() {
@@ -280,20 +397,24 @@ class LanNetworkService extends ChangeNotifier {
   }
 
   void _broadcastToClients(String message, {String? excludeSenderId}) {
-    for (int i = 0; i < _hostSockets.length; i++) {
+    _hostSockets.forEach((String clientId, WebSocket socket) {
+      if (clientId == excludeSenderId) return;
       try {
-        _hostSockets[i].add(message);
+        socket.add(message);
       } catch (_) {}
-    }
+    });
   }
 
   Future<void> stopService() async {
-    for (final WebSocket s in _hostSockets) {
+    stopMotionSync();
+    _gameStarted = false;
+    final List<WebSocket> sockets = _hostSockets.values.toList();
+    _hostSockets.clear();
+    for (final WebSocket s in sockets) {
       try {
         await s.close();
       } catch (_) {}
     }
-    _hostSockets.clear();
 
     await _clientSocket?.close();
     _clientSocket = null;
@@ -308,8 +429,17 @@ class LanNetworkService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Las operaciones de red son asíncronas y pueden terminar después de dispose();
+  /// en ese caso no se notifica a nadie (evita "used after being disposed").
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
+
   @override
   void dispose() {
+    _disposed = true;
     stopService();
     super.dispose();
   }
