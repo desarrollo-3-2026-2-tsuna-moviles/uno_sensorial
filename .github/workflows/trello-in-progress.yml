@@ -1,0 +1,226 @@
+name: Trello In Progress -> Issue & Branch
+
+on:
+  repository_dispatch:
+    types: [trello-card-in-progress]
+  workflow_dispatch:
+    inputs:
+      card_id:
+        description: Trello card ID (optional; fetches card details if secrets are set)
+        required: false
+        type: string
+      card_name:
+        description: Card title (used when card_id is omitted or Trello fetch is unavailable)
+        required: false
+        type: string
+      card_desc:
+        description: Card description
+        required: false
+        type: string
+      card_url:
+        description: Trello card URL
+        required: false
+        type: string
+      card_labels:
+        description: Comma-separated Trello label names
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  create-issue-and-branch:
+    runs-on: ubuntu-latest
+    env:
+      TRELLO_API_KEY: ${{ secrets.TRELLO_API_KEY }}
+      TRELLO_TOKEN: ${{ secrets.TRELLO_TOKEN }}
+    steps:
+      - name: Create GitHub Issue, Branch, and Update Trello Card
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const payload =
+              context.eventName === 'repository_dispatch'
+                ? context.payload.client_payload || {}
+                : context.payload.inputs || {};
+
+            const trelloKey = process.env.TRELLO_API_KEY || '';
+            const trelloToken = process.env.TRELLO_TOKEN || '';
+
+            const cardId = (payload.card_id || '').trim();
+            let cardName = (payload.card_name || '').trim();
+            let cardDesc = (payload.card_desc || '').trim();
+            let cardUrl = (payload.card_url || '').trim();
+            let cardLabels = (payload.card_labels || '')
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean);
+
+            if (cardId && trelloKey && trelloToken) {
+              const authParams = new URLSearchParams({
+                fields: 'name,desc,url,labels',
+                key: trelloKey,
+                token: trelloToken,
+              });
+              const res = await fetch(
+                `https://api.trello.com/1/cards/${encodeURIComponent(cardId)}?${authParams.toString()}`
+              );
+              if (res.ok) {
+                const card = await res.json();
+                if (card.name) cardName = card.name.trim();
+                if (typeof card.desc === 'string') cardDesc = card.desc.trim();
+                if (card.url) cardUrl = card.url.trim();
+                if (Array.isArray(card.labels)) {
+                  cardLabels = card.labels
+                    .map((l) => (l && l.name ? l.name.trim() : ''))
+                    .filter(Boolean);
+                }
+              } else {
+                core.warning(
+                  `Failed to fetch Trello card ${cardId} (HTTP ${res.status}); falling back to payload fields.`
+                );
+              }
+            }
+
+            if (!cardName) {
+              core.setFailed(
+                'No card name available. Provide card_id (with TRELLO_API_KEY/TRELLO_TOKEN secrets) or card_name in the payload.'
+              );
+              return;
+            }
+
+            const marker = cardId ? `<!-- trello-card-id: ${cardId} -->` : '';
+
+            if (marker) {
+              const issues = await github.paginate(github.rest.issues.listForRepo, {
+                owner,
+                repo,
+                state: 'all',
+                per_page: 100,
+              });
+              const existing = issues.find(
+                (i) => !i.pull_request && typeof i.body === 'string' && i.body.includes(marker)
+              );
+              if (existing) {
+                core.info(`Issue already exists for Trello card ${cardId}: ${existing.html_url}`);
+                return;
+              }
+            }
+
+            const bodyParts = [];
+            if (cardUrl) {
+              bodyParts.push(`**Trello Card:** ${cardUrl}`);
+            }
+            if (cardLabels.length > 0) {
+              bodyParts.push(`**Trello Labels:** ${cardLabels.join(', ')}`);
+            }
+            if (bodyParts.length > 0) {
+              bodyParts.push('');
+            }
+            bodyParts.push(cardDesc || '_No description provided._');
+            if (marker) {
+              bodyParts.push('', marker);
+            }
+
+            const { data: issue } = await github.rest.issues.create({
+              owner,
+              repo,
+              title: cardName,
+              body: bodyParts.join('\n'),
+            });
+            core.info(`Created GitHub Issue #${issue.number}: ${issue.html_url}`);
+
+            const normalize = (str) =>
+              str
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .toLowerCase();
+
+            const normalizedLabels = cardLabels.map(normalize);
+            const prefixRules = [
+              { match: ['diseno', 'design'], prefix: 'design' },
+              { match: ['documentacion', 'docs'], prefix: 'docs' },
+              { match: ['pruebas', 'test', 'qa'], prefix: 'test' },
+              { match: ['devops', 'chore', 'ci'], prefix: 'chore' },
+              { match: ['bug', 'fix', 'hotfix'], prefix: 'fix' },
+            ];
+
+            let prefix = 'feature';
+            for (const rule of prefixRules) {
+              if (normalizedLabels.some((lbl) => rule.match.includes(lbl))) {
+                prefix = rule.prefix;
+                break;
+              }
+            }
+
+            const slug =
+              normalize(cardName)
+                .replace(/[^a-z0-9]+/g, '-')
+                .replace(/^-+|-+$/g, '')
+                .slice(0, 50)
+                .replace(/-+$/g, '') || 'card';
+
+            const branchName = `${prefix}/${issue.number}-${slug}`;
+
+            const { data: repoData } = await github.rest.repos.get({ owner, repo });
+            const defaultBranch = repoData.default_branch;
+
+            const { data: baseRef } = await github.rest.git.getRef({
+              owner,
+              repo,
+              ref: `heads/${defaultBranch}`,
+            });
+
+            try {
+              await github.rest.git.createRef({
+                owner,
+                repo,
+                ref: `refs/heads/${branchName}`,
+                sha: baseRef.object.sha,
+              });
+              core.info(`Created branch ${branchName} from ${defaultBranch}`);
+            } catch (err) {
+              if (err.status === 422) {
+                core.info(`Branch ${branchName} already exists; continuing.`);
+              } else {
+                throw err;
+              }
+            }
+
+            if (cardId && trelloKey && trelloToken) {
+              const branchUrl = `https://github.com/${owner}/${repo}/tree/${branchName}`;
+              const commentText = [
+                `GitHub Issue created: ${issue.html_url}`,
+                `Branch created: \`${branchName}\` (${branchUrl})`,
+              ].join('\n');
+
+              const commentParams = new URLSearchParams({
+                key: trelloKey,
+                token: trelloToken,
+                text: commentText,
+              });
+              const commentRes = await fetch(
+                `https://api.trello.com/1/cards/${encodeURIComponent(cardId)}/actions/comments?${commentParams.toString()}`,
+                { method: 'POST' }
+              );
+              if (!commentRes.ok) {
+                core.warning(`Failed to comment on Trello card ${cardId} (HTTP ${commentRes.status}).`);
+              }
+
+              const attachParams = new URLSearchParams({
+                key: trelloKey,
+                token: trelloToken,
+                url: issue.html_url,
+                name: `GitHub Issue #${issue.number}`,
+              });
+              const attachRes = await fetch(
+                `https://api.trello.com/1/cards/${encodeURIComponent(cardId)}/attachments?${attachParams.toString()}`,
+                { method: 'POST' }
+              );
+              if (!attachRes.ok) {
+                core.warning(`Failed to attach issue to Trello card ${cardId} (HTTP ${attachRes.status}).`);
+              }
+            }
