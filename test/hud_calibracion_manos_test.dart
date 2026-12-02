@@ -12,8 +12,10 @@ import 'package:uno_game/viewmodels/lobby_viewmodel.dart';
 import 'package:uno_game/viewmodels/sensor_viewmodel.dart';
 import 'package:uno_game/views/game_3d_table_view.dart';
 import 'package:uno_game/views/widgets/animacion_confirmacion.dart';
+import 'package:uno_game/views/widgets/carta_uno_widget.dart';
 import 'package:uno_game/views/widgets/hud_sensores_overlay.dart';
 import 'package:uno_game/views/widgets/mano_local_widget.dart';
+import 'package:uno_game/views/widgets/mano_remota_widget.dart';
 import 'package:uno_game/views/widgets/mano_transformada.dart';
 import 'package:vector_math/vector_math_64.dart' as vmath;
 
@@ -338,5 +340,36 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     game3DVM.dispose();
     sensorVM.dispose();
+  });
+
+  group('ManoRemotaWidget: mostrar cartas al girar la mano', () {
+    const List<UnoCard> cartas = <UnoCard>[
+      UnoCard(id: 'r1', color: UnoColor.green, type: UnoType.number, number: 4),
+    ];
+
+    Widget escena(vmath.Quaternion rotacion) => MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: ManoRemotaWidget(
+                cardCount: 1,
+                rotacion: rotacion,
+                revealedCards: cartas,
+              ),
+            ),
+          ),
+        );
+
+    testWidgets('muestra el reverso cuando la rotación es identidad', (WidgetTester tester) async {
+      await tester.pumpWidget(escena(vmath.Quaternion.identity()));
+      final CartaUnoWidget carta = tester.widget<CartaUnoWidget>(find.byType(CartaUnoWidget));
+      expect(carta.isFaceUp, isFalse);
+    });
+
+    testWidgets('muestra el frente de las cartas al rotar 180° en Y', (WidgetTester tester) async {
+      await tester.pumpWidget(escena(vmath.Quaternion.axisAngle(vmath.Vector3(0, 1, 0), pi)));
+      final CartaUnoWidget carta = tester.widget<CartaUnoWidget>(find.byType(CartaUnoWidget));
+      expect(carta.isFaceUp, isTrue);
+      expect(carta.card.id, 'r1');
+    });
   });
 }

@@ -63,6 +63,8 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
   double _frozenYaw = 0.0;
   double _frozenPitch = 0.0;
   vmath.Quaternion _handReference = vmath.Quaternion.identity();
+  bool _mostrandoManoARivales = false;
+  String _ultimaFirmaManoRevelada = '';
 
   @override
   void initState() {
@@ -85,10 +87,18 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
       gameViewModel: widget.game3DViewModel,
       sensorViewModel: widget.sensorViewModel,
     );
+
+    widget.sensorViewModel.addListener(_sincronizarManoRevelada);
+    widget.game3DViewModel.addListener(_sincronizarManoRevelada);
   }
 
   @override
   void dispose() {
+    widget.sensorViewModel.removeListener(_sincronizarManoRevelada);
+    widget.game3DViewModel.removeListener(_sincronizarManoRevelada);
+    if (_mostrandoManoARivales) {
+      widget.lobbyViewModel?.sendHandReveal(const <UnoCard>[]);
+    }
     _gestureViewModel.dispose();
     _rotationAnimationController.dispose();
     // Restablecer orientaciones adaptativas al salir
@@ -174,6 +184,25 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
     vm.playSelectedCard();
   }
 
+  vmath.Quaternion _currentHandRotation() => _isHandSelected
+      ? _handReference * widget.sensorViewModel.rotationQuaternion
+      : widget.sensorViewModel.rotationQuaternion;
+
+  void _sincronizarManoRevelada() {
+    final LobbyViewModel? lobby = widget.lobbyViewModel;
+    if (lobby == null) return;
+
+    final bool mostrando = _currentHandRotation().rotated(vmath.Vector3(0, 0, 1)).z < 0;
+    final List<UnoCard> mano = widget.game3DViewModel.localHand;
+    final String firma = mostrando ? mano.map((UnoCard c) => c.id).join(',') : '';
+
+    if (mostrando == _mostrandoManoARivales && firma == _ultimaFirmaManoRevelada) return;
+
+    _mostrandoManoARivales = mostrando;
+    _ultimaFirmaManoRevelada = firma;
+    lobby.sendHandReveal(mostrando ? mano : const <UnoCard>[]);
+  }
+
   /// RF-19: orientación de cada rival según su teléfono (vacío en modo solo).
   Map<String, vmath.Quaternion> _orientacionesRivales(List<PlayerModel> mesa) {
     final LobbyViewModel? lobby = widget.lobbyViewModel;
@@ -183,6 +212,18 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
       jugadoresRed: lobby.players,
       miId: lobby.myPlayerId,
       orientaciones: lobby.playerOrientations,
+    );
+  }
+
+  /// Cartas reveladas de cada rival cuando voltea su teléfono hacia la mesa.
+  Map<String, List<UnoCard>> _manosReveladasRivales(List<PlayerModel> mesa) {
+    final LobbyViewModel? lobby = widget.lobbyViewModel;
+    if (lobby == null) return const <String, List<UnoCard>>{};
+    return manosReveladasDeRivales(
+      mesa: mesa,
+      jugadoresRed: lobby.players,
+      miId: lobby.myPlayerId,
+      manosReveladas: lobby.revealedHands,
     );
   }
 
@@ -208,9 +249,7 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
                 : <PlayerModel>[PlayerModel(id: 'me', name: 'Tú', seatIndex: 0)];
 
             final look = _currentLook();
-            final vmath.Quaternion handQ = _isHandSelected
-                ? _handReference * widget.sensorViewModel.rotationQuaternion
-                : widget.sensorViewModel.rotationQuaternion;
+            final vmath.Quaternion handQ = _currentHandRotation();
 
             return Stack(
               fit: StackFit.expand,
@@ -229,6 +268,7 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
                   onSelectCard: widget.game3DViewModel.selectCard,
                   isClockwise: widget.game3DViewModel.isClockwise,
                   remoteOrientations: _orientacionesRivales(seated),
+                  remoteRevealedHands: _manosReveladasRivales(seated),
                 ),
 
                 // Selector de modo: mover la vista o mover la mano
