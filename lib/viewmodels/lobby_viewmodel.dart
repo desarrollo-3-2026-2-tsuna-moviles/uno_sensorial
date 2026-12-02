@@ -27,9 +27,14 @@ class LobbyViewModel extends ChangeNotifier {
               id: p.id,
               name: p.name,
               seatIndex: p.seatIndex,
+              isReady: p.isReady,
             ))
         .toList();
   }
+
+  bool get allPlayersReady => netService.allPlayersReady;
+
+  void setReady(bool ready) => netService.sendReady(ready);
 
   Map<String, vmath.Quaternion> get playerOrientations => netService.playerOrientations;
   List<DiscoveredRoom> get discoveredRooms => netService.discoveredRooms;

@@ -9,12 +9,14 @@ class PlayerInfo {
   final String id;
   String name; // RF-28: el host lo actualiza cuando el cliente envía su nombre
   final int seatIndex;
+  bool isReady;
   vmath.Quaternion rotation;
 
   PlayerInfo({
     required this.id,
     required this.name,
     required this.seatIndex,
+    this.isReady = false,
     vmath.Quaternion? rotation,
   }) : rotation = rotation ?? vmath.Quaternion.identity();
 
@@ -22,12 +24,14 @@ class PlayerInfo {
         'id': id,
         'name': name,
         'seatIndex': seatIndex,
+        'isReady': isReady,
       };
 
   factory PlayerInfo.fromJson(Map<String, dynamic> json) => PlayerInfo(
         id: json['id'] as String,
         name: json['name'] as String,
         seatIndex: json['seatIndex'] as int,
+        isReady: json['isReady'] as bool? ?? false,
       );
 }
 
@@ -248,6 +252,7 @@ class LanNetworkService extends ChangeNotifier {
   int get mySeatIndex => _mySeatIndex;
   bool get gameStarted => _gameStarted;
   List<PlayerInfo> get players => List<PlayerInfo>.unmodifiable(_players);
+  bool get allPlayersReady => _players.length >= 2 && _players.every((PlayerInfo p) => p.isReady);
   Map<String, vmath.Quaternion> get playerOrientations => Map<String, vmath.Quaternion>.unmodifiable(_playerOrientations);
   List<DiscoveredRoom> get discoveredRooms {
     _pruneExpiredRooms();
@@ -331,6 +336,7 @@ class LanNetworkService extends ChangeNotifier {
         id: _myPlayerId,
         name: playerName,
         seatIndex: 0,
+        isReady: true,
       );
       _players.clear();
       _players.add(hostPlayer);
@@ -580,6 +586,14 @@ class LanNetworkService extends ChangeNotifier {
       }
       _broadcastRoomState();
       notifyListeners();
+    } else if (type == 'ready') {
+      final Object? rawReady = msg['isReady'];
+      if (rawReady is! bool) return;
+      for (final PlayerInfo p in _players) {
+        if (p.id == clientId) p.isReady = rawReady;
+      }
+      _broadcastRoomState();
+      notifyListeners();
     } else if (type == 'motion') {
       // El remitente es siempre el dueño del socket, nunca el 'playerId' que diga el mensaje.
       final vmath.Quaternion? q = _parseQuaternion(msg);
@@ -735,6 +749,19 @@ class LanNetworkService extends ChangeNotifier {
     final Map<String, dynamic> payload = <String, dynamic>{'type': 'start_game'};
     _broadcastToClients(jsonEncode(payload));
     notifyListeners();
+  }
+
+  /// RF-28: Actualiza y sincroniza si el jugador local está listo en el lobby.
+  void sendReady(bool ready) {
+    if (_isHost) {
+      for (final PlayerInfo p in _players) {
+        if (p.id == _myPlayerId) p.isReady = ready;
+      }
+      _broadcastRoomState();
+      notifyListeners();
+    } else if (_clientSocket != null) {
+      _clientSocket!.add(jsonEncode(<String, dynamic>{'type': 'ready', 'isReady': ready}));
+    }
   }
 
   /// RF-29/RF-30: Envía la orientación del celular (cuaternión) 20 veces por segundo.

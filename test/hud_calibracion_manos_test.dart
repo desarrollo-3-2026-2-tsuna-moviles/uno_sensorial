@@ -13,6 +13,7 @@ import 'package:uno_game/viewmodels/sensor_viewmodel.dart';
 import 'package:uno_game/views/game_3d_table_view.dart';
 import 'package:uno_game/views/widgets/animacion_confirmacion.dart';
 import 'package:uno_game/views/widgets/hud_sensores_overlay.dart';
+import 'package:uno_game/views/widgets/mano_local_widget.dart';
 import 'package:uno_game/views/widgets/mano_transformada.dart';
 import 'package:vector_math/vector_math_64.dart' as vmath;
 
@@ -327,6 +328,12 @@ void main() {
     await tester.drag(find.byType(Game3DTableView), const Offset(80, 40), kind: PointerDeviceKind.touch);
     await tester.pump();
     expect(sensorVM.isSimulationMode, isFalse);
+
+    // RF-18: la mano local rota con el sensor incluso en el modo por defecto.
+    sensorVM.updateSimulationAngles(30.0, 0.0, 0.0);
+    await tester.pump();
+    final ManoLocalWidget manoLocal = tester.widget<ManoLocalWidget>(find.byType(ManoLocalWidget));
+    expect(manoLocal.rotacion, sensorVM.rotationQuaternion);
 
     await tester.pumpWidget(const SizedBox.shrink());
     game3DVM.dispose();

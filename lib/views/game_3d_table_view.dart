@@ -210,7 +210,7 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
             final look = _currentLook();
             final vmath.Quaternion handQ = _isHandSelected
                 ? _handReference * widget.sensorViewModel.rotationQuaternion
-                : vmath.Quaternion.identity();
+                : widget.sensorViewModel.rotationQuaternion;
 
             return Stack(
               fit: StackFit.expand,

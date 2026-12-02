@@ -281,4 +281,20 @@ void main() {
       expect(p1.latestGameState!.cardCounts['host_0'], 1);
     });
   });
+
+  test('RF-28: sincroniza estado listo (isReady) de los clientes y allPlayersReady', () async {
+    final LanNetworkService p1 = await join('P1');
+    await waitFor(() => host.players.length == 2 && p1.players.length == 2);
+
+    expect(host.players.firstWhere((PlayerInfo p) => p.id == host.myPlayerId).isReady, isTrue);
+    expect(host.players.firstWhere((PlayerInfo p) => p.id == p1.myPlayerId).isReady, isFalse);
+    expect(host.allPlayersReady, isFalse);
+
+    p1.sendReady(true);
+    await waitFor(() => host.allPlayersReady);
+
+    expect(host.players.firstWhere((PlayerInfo p) => p.id == p1.myPlayerId).isReady, isTrue);
+    await waitFor(() => p1.players.firstWhere((PlayerInfo p) => p.id == p1.myPlayerId).isReady);
+    expect(p1.allPlayersReady, isTrue);
+  });
 }
