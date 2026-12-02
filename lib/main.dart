@@ -89,11 +89,9 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
 
     // Sin anfitrión no hay partida: se vuelve a la pantalla multijugador.
     _lobbyViewModel.stopMotionSync();
-    final Game3DViewModel? gameVM = _multiplayerGameVM;
-    if (gameVM != null) {
-      _multiplayerGameVM = null;
+    if (_multiplayerGameVM != null) {
+      // whenComplete() de push() libera _multiplayerGameVM y llama dispose() tras cerrar la ruta.
       Navigator.of(context).popUntil((Route<dynamic> route) => route.isFirst);
-      gameVM.dispose();
     }
     _lobbyViewModel.disconnect();
     _navigateTo('multiplayer');
@@ -184,9 +182,15 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
       _lobbyViewModel.startGame(); // avisa a todos los clientes
     }
 
-    final int otrosJugadores = _lobbyViewModel.players.length - 1;
     final Game3DViewModel game3DVM = Game3DViewModel();
-    game3DVM.setupSoloGame(botCount: otrosJugadores < 1 ? 1 : otrosJugadores, difficulty: 'Normal');
+    if (_lobbyViewModel.players.isEmpty) {
+      game3DVM.setupSoloGame(botCount: 1, difficulty: 'Normal');
+    } else {
+      game3DVM.setupMultiplayerGame(
+        _lobbyViewModel.players,
+        localPlayerId: _lobbyViewModel.myPlayerId,
+      );
+    }
 
     _lobbyViewModel.startMotionSync(() => _sensorViewModel.rotationQuaternion);
 
@@ -196,15 +200,20 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
         builder: (_) => Game3DTableView(
           game3DViewModel: game3DVM,
           sensorViewModel: _sensorViewModel,
+          // RF-19: las manos rivales reflejan la orientación de cada teléfono.
+          lobbyViewModel: _lobbyViewModel,
           onExit: () {
-            _multiplayerGameVM = null;
-            _lobbyViewModel.stopMotionSync();
             Navigator.of(context).pop();
-            game3DVM.dispose();
           },
         ),
       ),
-    );
+    ).whenComplete(() {
+      if (identical(_multiplayerGameVM, game3DVM)) {
+        _multiplayerGameVM = null;
+      }
+      _lobbyViewModel.stopMotionSync();
+      game3DVM.dispose();
+    });
   }
 
   Future<void> _salirDeSala() async {

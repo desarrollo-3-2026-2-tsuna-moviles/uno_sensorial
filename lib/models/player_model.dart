@@ -7,6 +7,7 @@ class PlayerModel {
   final String name;
   final int seatIndex;
   final List<UnoCard> cards;
+  final bool isReady;
   vmath.Quaternion rotation;
 
   /// RF-31: el jugador se desconectó y ahora juega un bot en su lugar.
@@ -17,6 +18,7 @@ class PlayerModel {
     required this.name,
     required this.seatIndex,
     List<UnoCard>? cards,
+    this.isReady = false,
     vmath.Quaternion? rotation,
     this.isBot = false,
   })  : cards = cards ?? <UnoCard>[],
@@ -29,6 +31,7 @@ class PlayerModel {
         'name': name,
         'seatIndex': seatIndex,
         'cardCount': cards.length,
+        'isReady': isReady,
         'isBot': isBot,
       };
 
@@ -37,6 +40,7 @@ class PlayerModel {
       id: json['id'] as String,
       name: json['name'] as String,
       seatIndex: json['seatIndex'] as int,
+      isReady: json['isReady'] as bool? ?? false,
       isBot: json['isBot'] == true,
     );
   }
