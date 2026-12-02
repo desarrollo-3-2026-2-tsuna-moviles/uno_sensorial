@@ -64,7 +64,8 @@ class _ManoTransformadaState extends State<ManoTransformada> with SingleTickerPr
   @override
   void didUpdateWidget(covariant ManoTransformada oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_anguloEntre(_mostrada, widget.rotacion) > _umbralLlegada && !_ticker.isActive) {
+    final vmath.Quaternion objetivo = widget.rotacion.normalized();
+    if (_anguloEntre(_mostrada, objetivo) > _umbralLlegada && !_ticker.isActive) {
       _ultimoTick = Duration.zero;
       _ticker.start();
     }

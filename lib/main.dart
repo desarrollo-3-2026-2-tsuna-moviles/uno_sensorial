@@ -121,9 +121,15 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
       _lobbyViewModel.startGame(); // avisa a todos los clientes
     }
 
-    final int otrosJugadores = _lobbyViewModel.players.length - 1;
     final Game3DViewModel game3DVM = Game3DViewModel();
-    game3DVM.setupSoloGame(botCount: otrosJugadores < 1 ? 1 : otrosJugadores, difficulty: 'Normal');
+    if (_lobbyViewModel.players.isEmpty) {
+      game3DVM.setupSoloGame(botCount: 1, difficulty: 'Normal');
+    } else {
+      game3DVM.setupMultiplayerGame(
+        _lobbyViewModel.players,
+        localPlayerId: _lobbyViewModel.myPlayerId,
+      );
+    }
 
     _lobbyViewModel.startMotionSync(() => _sensorViewModel.rotationQuaternion);
 

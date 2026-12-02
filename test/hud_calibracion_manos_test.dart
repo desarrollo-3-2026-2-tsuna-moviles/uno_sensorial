@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math';
+import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:uno_game/models/card_model.dart';
@@ -7,8 +8,13 @@ import 'package:uno_game/models/player_model.dart';
 import 'package:uno_game/services/sensor_service.dart';
 import 'package:uno_game/viewmodels/game_3d_viewmodel.dart';
 import 'package:uno_game/viewmodels/gesture_viewmodel.dart';
+import 'package:uno_game/viewmodels/lobby_viewmodel.dart';
+import 'package:uno_game/viewmodels/sensor_viewmodel.dart';
+import 'package:uno_game/views/game_3d_table_view.dart';
 import 'package:uno_game/views/widgets/animacion_confirmacion.dart';
+import 'package:uno_game/views/widgets/carta_uno_widget.dart';
 import 'package:uno_game/views/widgets/hud_sensores_overlay.dart';
+import 'package:uno_game/views/widgets/mano_local_widget.dart';
 import 'package:uno_game/views/widgets/mano_remota_widget.dart';
 import 'package:uno_game/views/widgets/mano_transformada.dart';
 import 'package:vector_math/vector_math_64.dart' as vmath;
@@ -84,6 +90,42 @@ void main() {
       gestos.dispose();
       await acc.close();
       await gyro.close();
+    });
+
+    test('setupSoloGame reinicia el estado de acciones locales', () {
+      vm.selectCard(_carta(vm, 'c4'));
+      vm.playSelectedCard();
+      vm.confirmReverse();
+      vm.selectCard(_carta(vm, 'c1'));
+      vm.playSelectedCard();
+      vm.callUno();
+      vm.selectCard(_carta(vm, 'c3'));
+
+      vm.setupSoloGame(botCount: 2, difficulty: 'Normal');
+
+      expect(vm.selectedCard, isNull);
+      expect(vm.isClockwise, isTrue);
+      expect(vm.isAwaitingReverseConfirmation, isFalse);
+      expect(vm.reverseCount, 0);
+      expect(vm.unoCount, 0);
+    });
+
+    test('setupMultiplayerGame ordena al jugador local primero y conserva nombres reales', () {
+      vm.setupMultiplayerGame(
+        <PlayerModel>[
+          PlayerModel(id: 'host_0', name: 'Laura', seatIndex: 0),
+          PlayerModel(id: 'player_1', name: 'Carlos', seatIndex: 1),
+          PlayerModel(id: 'player_2', name: 'Sofía', seatIndex: 2),
+        ],
+        localPlayerId: 'player_1',
+      );
+
+      expect(vm.isMultiplayer, isTrue);
+      expect(vm.players.map((PlayerModel p) => p.id), <String>['player_1', 'player_2', 'host_0']);
+      expect(vm.players.map((PlayerModel p) => p.name), <String>['Carlos', 'Sofía', 'Laura']);
+      expect(vm.localHand.length, 4);
+      expect(vm.players[1].cardCount, 4);
+      expect(vm.players[2].cardCount, 4);
     });
   });
 
@@ -192,6 +234,26 @@ void main() {
       await tester.tap(find.text('Cambiar sentido'));
       expect(confirmaciones, 1);
     });
+
+    testWidgets('en pantalla 5" horizontal el aviso de Reversa queda bajo la barra superior (RNF-16)', (
+      WidgetTester tester,
+    ) async {
+      tester.view.physicalSize = const Size(640, 360);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(hud(
+        onCalibrar: () {},
+        esperandoReversa: true,
+        onConfirmarReversa: () {},
+      ));
+
+      expect(tester.takeException(), isNull);
+      expect(tester.getTopLeft(find.text('Cambiar sentido')).dy, greaterThanOrEqualTo(56.0));
+    });
   });
 
   group('ManoTransformada (RF-18, RF-19, RNF-01)', () {
@@ -229,6 +291,13 @@ void main() {
       await tester.pumpWidget(mano(vmath.Quaternion.axisAngle(vmath.Vector3(0, 1, 0), pi)));
       expect(find.text('reverso'), findsOneWidget);
     });
+
+    testWidgets('no reinicia el ticker con un cuaternión sin normalizar equivalente', (WidgetTester tester) async {
+      await tester.pumpWidget(mano(vmath.Quaternion.identity()));
+      await tester.pumpWidget(mano(vmath.Quaternion(0.0, 0.0, 0.0, 0.95)));
+      await tester.pumpAndSettle();
+      expect(find.text('cara'), findsOneWidget);
+    });
   });
 
   testWidgets('AnimacionConfirmacion aparece al cantar UNO y se va sola (RF-22)', (WidgetTester tester) async {
@@ -247,5 +316,78 @@ void main() {
 
     await tester.pumpAndSettle();
     expect(find.text('¡UNO!'), findsNothing);
+  });
+
+  testWidgets('Game3DTableView no muestra Reset, ignora arrastre táctil para simulación y sincroniza landscape', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(900, 480);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final Game3DViewModel game3DVM = Game3DViewModel()..setupSoloGame(botCount: 1, difficulty: 'Normal');
+    final SensorViewModel sensorVM = SensorViewModel();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Game3DTableView(
+          game3DViewModel: game3DVM,
+          sensorViewModel: sensorVM,
+          onExit: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('Reset'), findsNothing);
+    expect(sensorVM.currentOrientation, Orientation.landscape);
+
+    await tester.drag(find.byType(Game3DTableView), const Offset(80, 40), kind: PointerDeviceKind.touch);
+    await tester.pump();
+    expect(sensorVM.isSimulationMode, isFalse);
+
+    // RF-18: la mano local rota con el sensor incluso en el modo por defecto.
+    sensorVM.updateSimulationAngles(30.0, 0.0, 0.0);
+    await tester.pump();
+    final ManoLocalWidget manoLocal = tester.widget<ManoLocalWidget>(find.byType(ManoLocalWidget));
+    expect(manoLocal.rotacion, sensorVM.rotationQuaternion);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    game3DVM.dispose();
+    sensorVM.dispose();
+  });
+
+  group('ManoRemotaWidget: mostrar cartas al girar la mano', () {
+    const List<UnoCard> cartas = <UnoCard>[
+      UnoCard(id: 'r1', color: UnoColor.green, type: UnoType.number, number: 4),
+    ];
+
+    Widget escena(vmath.Quaternion rotacion) => MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: ManoRemotaWidget(
+                cardCount: 1,
+                rotacion: rotacion,
+                revealedCards: cartas,
+              ),
+            ),
+          ),
+        );
+
+    testWidgets('muestra el reverso cuando la rotación es identidad', (WidgetTester tester) async {
+      await tester.pumpWidget(escena(vmath.Quaternion.identity()));
+      final CartaUnoWidget carta = tester.widget<CartaUnoWidget>(find.byType(CartaUnoWidget));
+      expect(carta.isFaceUp, isFalse);
+    });
+
+    testWidgets('muestra el frente de las cartas al rotar 180° en Y', (WidgetTester tester) async {
+      await tester.pumpWidget(escena(vmath.Quaternion.axisAngle(vmath.Vector3(0, 1, 0), pi)));
+      final CartaUnoWidget carta = tester.widget<CartaUnoWidget>(find.byType(CartaUnoWidget));
+      expect(carta.isFaceUp, isTrue);
+      expect(carta.card.id, 'r1');
+    });
   });
 }

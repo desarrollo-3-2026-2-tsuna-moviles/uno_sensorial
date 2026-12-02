@@ -7,6 +7,7 @@ class PlayerModel {
   final String name;
   final int seatIndex;
   final List<UnoCard> cards;
+  final bool isReady;
   vmath.Quaternion rotation;
 
   PlayerModel({
@@ -14,6 +15,7 @@ class PlayerModel {
     required this.name,
     required this.seatIndex,
     List<UnoCard>? cards,
+    this.isReady = false,
     vmath.Quaternion? rotation,
   })  : cards = cards ?? <UnoCard>[],
         rotation = rotation ?? vmath.Quaternion.identity();
@@ -25,6 +27,7 @@ class PlayerModel {
         'name': name,
         'seatIndex': seatIndex,
         'cardCount': cards.length,
+        'isReady': isReady,
       };
 
   factory PlayerModel.fromJson(Map<String, dynamic> json) {
@@ -32,6 +35,7 @@ class PlayerModel {
       id: json['id'] as String,
       name: json['name'] as String,
       seatIndex: json['seatIndex'] as int,
+      isReady: json['isReady'] as bool? ?? false,
     );
   }
 }

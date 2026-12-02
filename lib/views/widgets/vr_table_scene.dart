@@ -30,6 +30,7 @@ class VrTableScene extends StatelessWidget {
     required this.onPlayCard,
     this.onDrawCard,
     this.remoteOrientations = const <String, vmath.Quaternion>{},
+    this.remoteRevealedHands = const <String, List<UnoCard>>{},
     this.selectedCardId,
     this.onSelectCard,
     this.isClockwise = true,
@@ -49,6 +50,9 @@ class VrTableScene extends StatelessWidget {
 
   /// RF-19: orientación de cada rival (por id de jugador).
   final Map<String, vmath.Quaternion> remoteOrientations;
+
+  /// Cartas reveladas por cada rival al voltear su teléfono hacia la mesa.
+  final Map<String, List<UnoCard>> remoteRevealedHands;
 
   /// Selección controlada por el ViewModel (para "Lanzar Carta" y el gesto).
   final String? selectedCardId;
@@ -92,6 +96,7 @@ class VrTableScene extends StatelessWidget {
               ManoRemotaWidget(
                 cardCount: player.cardCount,
                 rotacion: remoteOrientations[player.id] ?? vmath.Quaternion.identity(),
+                revealedCards: remoteRevealedHands[player.id] ?? const <UnoCard>[],
               ),
             ),
           ));

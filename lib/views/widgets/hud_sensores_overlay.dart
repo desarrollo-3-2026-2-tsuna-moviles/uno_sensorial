@@ -82,9 +82,13 @@ class _HudSensoresOverlayState extends State<HudSensoresOverlay> with SingleTick
             children: <Widget>[
               // RF-21 / RF-24: aviso de Reversa con su botón táctil equivalente.
               if (widget.esperandoReversa)
-                Align(
-                  alignment: const Alignment(0, -0.62),
-                  child: _AvisoReversa(onConfirmar: widget.onConfirmarReversa),
+                Positioned(
+                  top: 56,
+                  left: 0,
+                  right: 0,
+                  child: Center(
+                    child: _AvisoReversa(onConfirmar: widget.onConfirmarReversa),
+                  ),
                 ),
 
               // RF-23 / RNF-06: calibración rápida, siempre visible a la derecha.
@@ -259,6 +263,7 @@ class _BotonHud extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final double paddingHorizontal = MediaQuery.sizeOf(context).width < 720 ? 10 : 14;
     return ConstrainedBox(
       constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
       child: ElevatedButton.icon(
@@ -270,7 +275,7 @@ class _BotonHud extends StatelessWidget {
           foregroundColor: colorTexto,
           disabledBackgroundColor: Colors.black54,
           disabledForegroundColor: Colors.white38,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          padding: EdgeInsets.symmetric(horizontal: paddingHorizontal, vertical: 12),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
         ),
       ),

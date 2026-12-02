@@ -1,3 +1,5 @@
+import 'dart:ui' show PointerDeviceKind;
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:vector_math/vector_math_64.dart' as vmath;
@@ -11,7 +13,6 @@ import 'vr/pseudo_view.dart';
 import 'widgets/animacion_confirmacion.dart';
 import 'widgets/game_hud_overlay.dart';
 import 'widgets/hud_sensores_overlay.dart';
-import 'widgets/mano_remota_widget.dart';
 import 'widgets/vr_table_scene.dart';
 
 /// Vista unificada del escenario 3D (Solo / Multijugador LAN) en primera persona.
@@ -62,6 +63,8 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
   double _frozenYaw = 0.0;
   double _frozenPitch = 0.0;
   vmath.Quaternion _handReference = vmath.Quaternion.identity();
+  bool _mostrandoManoARivales = false;
+  String _ultimaFirmaManoRevelada = '';
 
   @override
   void initState() {
@@ -71,6 +74,9 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
       DeviceOrientation.landscapeLeft,
       DeviceOrientation.landscapeRight,
     ]);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.sensorViewModel.updateOrientation(Orientation.landscape);
+    });
 
     _rotationAnimationController = AnimationController(
       vsync: this,
@@ -81,10 +87,18 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
       gameViewModel: widget.game3DViewModel,
       sensorViewModel: widget.sensorViewModel,
     );
+
+    widget.sensorViewModel.addListener(_sincronizarManoRevelada);
+    widget.game3DViewModel.addListener(_sincronizarManoRevelada);
   }
 
   @override
   void dispose() {
+    widget.sensorViewModel.removeListener(_sincronizarManoRevelada);
+    widget.game3DViewModel.removeListener(_sincronizarManoRevelada);
+    if (_mostrandoManoARivales) {
+      widget.lobbyViewModel?.sendHandReveal(const <UnoCard>[]);
+    }
     _gestureViewModel.dispose();
     _rotationAnimationController.dispose();
     // Restablecer orientaciones adaptativas al salir
@@ -139,27 +153,26 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
     });
   }
 
-  void _resetMouseRotation() {
+  /// RF-23: toma la orientación actual como punto cero al instante, sin pausar.
+  /// También re-centra la vista y la mano para que todo quede recto.
+  void _calibrar() {
+    final bool isMobile =
+        !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
+    if (isMobile && widget.sensorViewModel.isSimulationMode) {
+      widget.sensorViewModel.setSimulationMode(false);
+    }
+    widget.sensorViewModel.calibrateCurrentPosition();
     setState(() {
-      _mousePitchDeg = 0.0;
-      _mouseRollDeg = 0.0;
-      _mouseYawDeg = 0.0;
+      if (!isMobile && widget.sensorViewModel.isSimulationMode) {
+        _mousePitchDeg = 0.0;
+        _mouseRollDeg = 0.0;
+        _mouseYawDeg = 0.0;
+        widget.sensorViewModel.updateSimulationAngles(0.0, 0.0, 0.0);
+      }
       _yawOffset = 0.0;
       _pitchOffset = 0.0;
       _frozenYaw = 0.0;
       _frozenPitch = 0.0;
-      widget.sensorViewModel.updateSimulationAngles(0.0, 0.0, 0.0);
-      _handReference = _conjugate(widget.sensorViewModel.rotationQuaternion);
-    });
-  }
-
-  /// RF-23: toma la orientación actual como punto cero al instante, sin pausar.
-  /// También re-centra la vista y la mano para que todo quede recto.
-  void _calibrar() {
-    widget.sensorViewModel.calibrateCurrentPosition();
-    setState(() {
-      _yawOffset = 0.0;
-      _pitchOffset = 0.0;
       _handReference = _conjugate(widget.sensorViewModel.rotationQuaternion);
     });
   }
@@ -169,6 +182,25 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
     final Game3DViewModel vm = widget.game3DViewModel;
     if (!identical(vm.selectedCard, card)) vm.selectCard(card);
     vm.playSelectedCard();
+  }
+
+  vmath.Quaternion _currentHandRotation() => _isHandSelected
+      ? _handReference * widget.sensorViewModel.rotationQuaternion
+      : widget.sensorViewModel.rotationQuaternion;
+
+  void _sincronizarManoRevelada() {
+    final LobbyViewModel? lobby = widget.lobbyViewModel;
+    if (lobby == null) return;
+
+    final bool mostrando = _currentHandRotation().rotated(vmath.Vector3(0, 0, 1)).z < 0;
+    final List<UnoCard> mano = widget.game3DViewModel.localHand;
+    final String firma = mostrando ? mano.map((UnoCard c) => c.id).join(',') : '';
+
+    if (mostrando == _mostrandoManoARivales && firma == _ultimaFirmaManoRevelada) return;
+
+    _mostrandoManoARivales = mostrando;
+    _ultimaFirmaManoRevelada = firma;
+    lobby.sendHandReveal(mostrando ? mano : const <UnoCard>[]);
   }
 
   /// RF-19: orientación de cada rival según su teléfono (vacío en modo solo).
@@ -183,14 +215,27 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
     );
   }
 
+  /// Cartas reveladas de cada rival cuando voltea su teléfono hacia la mesa.
+  Map<String, List<UnoCard>> _manosReveladasRivales(List<PlayerModel> mesa) {
+    final LobbyViewModel? lobby = widget.lobbyViewModel;
+    if (lobby == null) return const <String, List<UnoCard>>{};
+    return manosReveladasDeRivales(
+      mesa: mesa,
+      jugadoresRed: lobby.players,
+      miId: lobby.myPlayerId,
+      manosReveladas: lobby.revealedHands,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.black,
       body: GestureDetector(
         behavior: HitTestBehavior.opaque,
+        supportedDevices: const <PointerDeviceKind>{PointerDeviceKind.mouse, PointerDeviceKind.trackpad},
         onPanUpdate: _onMousePanUpdate,
-        onDoubleTap: _resetMouseRotation,
+        onDoubleTap: _calibrar,
         child: ListenableBuilder(
           listenable: Listenable.merge(<Listenable>[
             widget.game3DViewModel,
@@ -204,9 +249,7 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
                 : <PlayerModel>[PlayerModel(id: 'me', name: 'Tú', seatIndex: 0)];
 
             final look = _currentLook();
-            final vmath.Quaternion handQ = _isHandSelected
-                ? _handReference * widget.sensorViewModel.rotationQuaternion
-                : vmath.Quaternion.identity();
+            final vmath.Quaternion handQ = _currentHandRotation();
 
             return Stack(
               fit: StackFit.expand,
@@ -225,6 +268,7 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
                   onSelectCard: widget.game3DViewModel.selectCard,
                   isClockwise: widget.game3DViewModel.isClockwise,
                   remoteOrientations: _orientacionesRivales(seated),
+                  remoteRevealedHands: _manosReveladasRivales(seated),
                 ),
 
                 // Selector de modo: mover la vista o mover la mano
@@ -237,7 +281,6 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
                 GameHudOverlay(
                   game3DViewModel: widget.game3DViewModel,
                   onExit: widget.onExit,
-                  onResetMouseRotation: _resetMouseRotation,
                 ),
 
                 // RF-21 / RF-22: animación al confirmar Reversa o cantar ¡UNO!
