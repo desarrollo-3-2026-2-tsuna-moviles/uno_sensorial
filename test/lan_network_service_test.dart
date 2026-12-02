@@ -163,4 +163,122 @@ void main() {
       expect(host.players.last.name, 'N' * LanNetworkService.maxNameLength);
     });
   });
+
+  test('RF-26: descubrimiento de salas LAN por difusión UDP', () async {
+    const int discoveryPort = 40418;
+    final LanNetworkService discoveryHost = LanNetworkService();
+    final LanNetworkService searcher = LanNetworkService();
+
+    try {
+      expect(await searcher.startRoomDiscovery(discoveryPort: discoveryPort), isTrue);
+      expect(searcher.isDiscovering, isTrue);
+
+      expect(
+        await discoveryHost.startHost(
+          playerName: 'AnfitrionUDP',
+          port: 40419,
+          roomName: 'Mesa Sala 1',
+          discoveryPort: discoveryPort,
+          enableDiscovery: true,
+          broadcastAddress: '127.0.0.1',
+        ),
+        isTrue,
+      );
+
+      await waitFor(() => searcher.discoveredRooms.isNotEmpty);
+      final DiscoveredRoom room = searcher.discoveredRooms.first;
+      expect(room.roomName, 'Mesa Sala 1');
+      expect(room.hostName, 'AnfitrionUDP');
+      expect(room.port, 40419);
+      expect(room.playerCount, 1);
+
+      searcher.stopRoomDiscovery();
+      expect(searcher.isDiscovering, isFalse);
+    } finally {
+      await searcher.stopService();
+      await discoveryHost.stopService();
+    }
+  });
+
+  group('RF-29: sincronización de acciones y estado autoritativo', () {
+    test('el host recibe acciones con la identidad real del socket e ignora estado_partida de clientes', () async {
+      final LanNetworkService p1 = await join('P1');
+      final LanNetworkService p2 = await join('P2');
+      await waitFor(() => host.players.length == 3);
+
+      final List<GameActionMessage> received = <GameActionMessage>[];
+      final sub = host.gameActions.listen(received.add);
+
+      p1.sendGameAction('jugar_carta', payload: <String, dynamic>{
+        'playerId': p2.myPlayerId, // intento de suplantación
+        'cardId': 'red_7',
+      });
+      p2.sendGameAction('robar_carta');
+      p1.sendGameAction('cantar_uno');
+
+      await waitFor(() => received.length == 3);
+      final GameActionMessage playMsg =
+          received.firstWhere((GameActionMessage m) => m.type == 'jugar_carta');
+      final GameActionMessage drawMsg =
+          received.firstWhere((GameActionMessage m) => m.type == 'robar_carta');
+      final GameActionMessage unoMsg =
+          received.firstWhere((GameActionMessage m) => m.type == 'cantar_uno');
+
+      expect(playMsg.playerId, p1.myPlayerId);
+      expect(playMsg.payload['cardId'], 'red_7');
+      expect(drawMsg.playerId, p2.myPlayerId);
+      expect(unoMsg.playerId, p1.myPlayerId);
+
+      // Un cliente no puede inyectar estado_partida al host
+      final WebSocket raw = await WebSocket.connect('ws://127.0.0.1:$port');
+      raw.add(jsonEncode(const GameStateSnapshot(
+        hand: <Map<String, dynamic>>[],
+        cardCounts: <String, int>{},
+        topCard: null,
+        currentTurnSeat: 2,
+        direction: -1,
+      ).toJson()));
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(host.latestGameState, isNull);
+      await raw.close();
+      await sub.cancel();
+    });
+
+    test('el host difunde el estado autoritativo con manos privadas por jugador', () async {
+      final LanNetworkService p1 = await join('P1');
+      await waitFor(() => host.players.length == 2);
+
+      const GameStateSnapshot baseState = GameStateSnapshot(
+        hand: <Map<String, dynamic>>[],
+        cardCounts: <String, int>{'host_0': 1, 'player_1': 2},
+        topCard: <String, dynamic>{'id': 'top', 'color': 'red', 'number': 5},
+        currentTurnSeat: 1,
+        direction: -1,
+        sequence: 4,
+      );
+
+      host.broadcastGameState(
+        baseState,
+        handsByPlayerId: <String, List<Map<String, dynamic>>>{
+          host.myPlayerId: <Map<String, dynamic>>[
+            <String, dynamic>{'id': 'h1'},
+          ],
+          p1.myPlayerId: <Map<String, dynamic>>[
+            <String, dynamic>{'id': 'c1'},
+            <String, dynamic>{'id': 'c2'},
+          ],
+        },
+      );
+
+      await waitFor(() => p1.latestGameState != null && host.latestGameState != null);
+      expect(host.latestGameState!.hand.length, 1);
+      expect(host.latestGameState!.hand.first['id'], 'h1');
+      expect(p1.latestGameState!.hand.length, 2);
+      expect(p1.latestGameState!.hand.first['id'], 'c1');
+      expect(p1.latestGameState!.currentTurnSeat, 1);
+      expect(p1.latestGameState!.direction, -1);
+      expect(p1.latestGameState!.sequence, 4);
+      expect(p1.latestGameState!.cardCounts['host_0'], 1);
+    });
+  });
 }

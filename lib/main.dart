@@ -196,10 +196,12 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
           onStartSoloGame: (int botCount, String difficulty) => _startSolo3DGame(botCount, difficulty),
           onMultiplayer: () => _navigateTo('multiplayer'),
           onSettings: () => _navigateTo('settings'),
+          onStats: () => _navigateTo('stats'),
         );
 
       case 'multiplayer':
         return MultiplayerView(
+          lobbyViewModel: _lobbyViewModel,
           onCreateRoom: (String code) => _crearSala(),
           onJoinRoom: (String ip) => _unirseASala(ip),
           onBack: () => _navigateTo('menu'),
@@ -222,13 +224,46 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
           onLogout: _onLogout,
         );
 
+      case 'stats':
+        return _StatsPlaceholderView(onBack: () => _navigateTo('menu'));
+
       default:
         return MenuPrincipalView(
           user: _currentUser!,
           onStartSoloGame: (int botCount, String difficulty) => _startSolo3DGame(botCount, difficulty),
           onMultiplayer: () => _navigateTo('multiplayer'),
           onSettings: () => _navigateTo('settings'),
+          onStats: () => _navigateTo('stats'),
         );
     }
+  }
+}
+
+class _StatsPlaceholderView extends StatelessWidget {
+  final VoidCallback onBack;
+
+  const _StatsPlaceholderView({required this.onBack});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back_ios_new),
+          onPressed: onBack,
+        ),
+        title: const Text('Estadísticas'),
+      ),
+      body: const Center(
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Text(
+            'Estadísticas locales pendientes de almacenamiento (RF-05).',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Color(0xFF9E9EC8), fontSize: 15),
+          ),
+        ),
+      ),
+    );
   }
 }

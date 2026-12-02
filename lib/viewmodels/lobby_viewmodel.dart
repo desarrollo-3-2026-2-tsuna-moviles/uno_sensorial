@@ -32,6 +32,34 @@ class LobbyViewModel extends ChangeNotifier {
   }
 
   Map<String, vmath.Quaternion> get playerOrientations => netService.playerOrientations;
+  List<DiscoveredRoom> get discoveredRooms => netService.discoveredRooms;
+  bool get isDiscovering => netService.isDiscovering;
+  GameStateSnapshot? get latestGameState => netService.latestGameState;
+  Stream<GameActionMessage> get gameActions => netService.gameActions;
+  Stream<GameStateSnapshot> get gameStates => netService.gameStates;
+
+  Future<bool> startRoomDiscovery() => netService.startRoomDiscovery();
+
+  void stopRoomDiscovery() => netService.stopRoomDiscovery();
+
+  Future<bool> refreshDiscoveredRooms() async {
+    netService.clearDiscoveredRooms();
+    return netService.startRoomDiscovery();
+  }
+
+  void sendGameAction(
+    String type, {
+    Map<String, dynamic> payload = const <String, dynamic>{},
+  }) {
+    netService.sendGameAction(type, payload: payload);
+  }
+
+  void broadcastGameState(
+    GameStateSnapshot state, {
+    Map<String, List<Map<String, dynamic>>>? handsByPlayerId,
+  }) {
+    netService.broadcastGameState(state, handsByPlayerId: handsByPlayerId);
+  }
 
   Future<void> fetchLocalIp() async {
     await netService.fetchLocalIp();

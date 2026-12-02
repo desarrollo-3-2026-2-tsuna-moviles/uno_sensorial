@@ -9,6 +9,7 @@ class MenuPrincipalView extends StatelessWidget {
   final Function(int botCount, String difficulty) onStartSoloGame;
   final VoidCallback onMultiplayer;
   final VoidCallback onSettings;
+  final VoidCallback? onStats;
 
   const MenuPrincipalView({
     super.key,
@@ -16,6 +17,7 @@ class MenuPrincipalView extends StatelessWidget {
     required this.onStartSoloGame,
     required this.onMultiplayer,
     required this.onSettings,
+    this.onStats,
   });
 
   void _openSoloConfigModal(BuildContext context) {
@@ -220,6 +222,17 @@ class MenuPrincipalView extends StatelessWidget {
                           colors: const <Color>[Color(0xFF2A2A60), Color(0xFF16163A)],
                           glowColor: const Color(0x337A7AAA),
                           onTap: onSettings,
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      RepaintBoundary(
+                        child: _MenuOptionCard(
+                          label: 'Estadísticas',
+                          description: 'Partidas, victorias y rachas',
+                          iconText: '📊',
+                          colors: const <Color>[Color(0xFF2EC4B6), Color(0xFF136F63)],
+                          glowColor: const Color(0x592EC4B6),
+                          onTap: onStats ?? () {},
                         ),
                       ),
                     ],
