@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'engine/uno_rules_engine.dart';
 import 'services/lan_network_service.dart';
+import 'services/stats_service.dart';
 import 'viewmodels/game_3d_viewmodel.dart';
 import 'viewmodels/lobby_viewmodel.dart';
 import 'viewmodels/sensor_viewmodel.dart';
@@ -60,6 +62,7 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
   bool _isRoomHost = true;
 
   late final SensorViewModel _sensorViewModel;
+  late final StatsService _statsService;
 
   // RF-25 a RF-30: red local (un solo servicio para toda la app)
   late final LanNetworkService _netService;
@@ -73,6 +76,7 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
   void initState() {
     super.initState();
     _sensorViewModel = SensorViewModel();
+    _statsService = StatsService();
     _netService = LanNetworkService();
     _lobbyViewModel = LobbyViewModel(netService: _netService);
     _disconnectionSub = _lobbyViewModel.disconnections.listen(_onDisconnection);
@@ -136,6 +140,7 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
   void dispose() {
     _disconnectionSub?.cancel();
     _sensorViewModel.dispose();
+    _statsService.dispose();
     _lobbyViewModel.dispose();
     _netService.dispose();
     super.dispose();
@@ -182,7 +187,14 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
       _lobbyViewModel.startGame(); // avisa a todos los clientes
     }
 
-    final Game3DViewModel game3DVM = Game3DViewModel();
+    final Game3DViewModel game3DVM = Game3DViewModel(
+      onGameFinished: (GameResultRecord result) {
+        final AppUser? user = _currentUser;
+        if (user != null) {
+          _statsService.recordGameResult(userId: user.name, result: result);
+        }
+      },
+    );
     if (_lobbyViewModel.players.isEmpty) {
       game3DVM.setupSoloGame(botCount: 1, difficulty: 'Normal');
     } else {
@@ -240,8 +252,19 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
   }
 
   void _startSolo3DGame(int botCount, [String difficulty = 'Normal']) {
-    final Game3DViewModel game3DVM = Game3DViewModel();
-    game3DVM.setupSoloGame(botCount: botCount, difficulty: difficulty);
+    final Game3DViewModel game3DVM = Game3DViewModel(
+      onGameFinished: (GameResultRecord result) {
+        final AppUser? user = _currentUser;
+        if (user != null) {
+          _statsService.recordGameResult(userId: user.name, result: result);
+        }
+      },
+    );
+    game3DVM.setupSoloGame(
+      botCount: botCount,
+      difficulty: difficulty,
+      localPlayerName: _currentUser?.name ?? 'Tú',
+    );
 
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -299,7 +322,11 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
         );
 
       case 'stats':
-        return _StatsPlaceholderView(onBack: () => _navigateTo('menu'));
+        return _StatsView(
+          userName: _currentUser!.name,
+          statsService: _statsService,
+          onBack: () => _navigateTo('menu'),
+        );
 
       default:
         return MenuPrincipalView(
@@ -313,30 +340,69 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
   }
 }
 
-class _StatsPlaceholderView extends StatelessWidget {
+class _StatsView extends StatelessWidget {
+  final String userName;
+  final StatsService statsService;
   final VoidCallback onBack;
 
-  const _StatsPlaceholderView({required this.onBack});
+  const _StatsView({
+    required this.userName,
+    required this.statsService,
+    required this.onBack,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new),
-          onPressed: onBack,
-        ),
-        title: const Text('Estadísticas'),
-      ),
-      body: const Center(
-        child: Padding(
-          padding: EdgeInsets.all(24),
-          child: Text(
-            'Estadísticas locales pendientes de almacenamiento (RF-05).',
-            textAlign: TextAlign.center,
-            style: TextStyle(color: Color(0xFF9E9EC8), fontSize: 15),
+    return ListenableBuilder(
+      listenable: statsService,
+      builder: (BuildContext context, _) {
+        final PlayerStats stats = statsService.getStats(userName);
+        return Scaffold(
+          appBar: AppBar(
+            leading: IconButton(
+              icon: const Icon(Icons.arrow_back_ios_new),
+              onPressed: onBack,
+            ),
+            title: Text('Estadísticas · $userName'),
           ),
-        ),
+          body: ListView(
+            padding: const EdgeInsets.all(20),
+            children: <Widget>[
+              _StatTile(label: 'Partidas jugadas', value: '${stats.gamesPlayed}'),
+              _StatTile(label: 'Victorias', value: '${stats.wins}'),
+              _StatTile(label: 'Derrotas', value: '${stats.losses}'),
+              _StatTile(label: 'Racha actual', value: '${stats.currentStreak}'),
+              _StatTile(label: 'Mejor racha', value: '${stats.bestStreak}'),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _StatTile extends StatelessWidget {
+  final String label;
+  final String value;
+
+  const _StatTile({required this.label, required this.value});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      decoration: BoxDecoration(
+        color: const Color(0xFF16163A),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.white12),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: <Widget>[
+          Text(label, style: const TextStyle(color: Color(0xFFF0F0F0), fontWeight: FontWeight.bold, fontSize: 15)),
+          Text(value, style: const TextStyle(color: Color(0xFFFFD60A), fontWeight: FontWeight.w900, fontSize: 18)),
+        ],
       ),
     );
   }

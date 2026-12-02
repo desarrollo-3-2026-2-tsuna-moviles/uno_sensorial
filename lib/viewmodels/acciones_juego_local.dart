@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import '../engine/uno_rules_engine.dart';
 import '../models/card_model.dart';
 
 /// Acciones que el jugador local puede hacer en la mesa, ya sea con un gesto
@@ -37,16 +38,6 @@ abstract interface class AccionesJuegoLocal implements Listenable {
 }
 
 /// RF-10: una carta se puede jugar si coincide en color, número o símbolo
-/// con la carta superior, o si es comodín.
-///
-/// Simplificación: aún no hay selector de color para comodines, así que
-/// sobre un comodín se acepta cualquier carta.
-bool esJugadaValida(UnoCard card, UnoCard? top) {
-  if (top == null) return true;
-  if (card.color == UnoColor.wild) return true;
-  if (top.color == UnoColor.wild) return true;
-  if (card.color == top.color) return true;
-  if (card.type == UnoType.number && top.type == UnoType.number && card.number == top.number) return true;
-  if (card.type != UnoType.number && card.type == top.type) return true;
-  return false;
-}
+/// con la carta superior (o el color activo del comodín), o si es comodín.
+bool esJugadaValida(UnoCard card, UnoCard? top, {UnoColor? activeColor}) =>
+    UnoRulesEngine.isCardPlayable(card, topCard: top, activeColor: activeColor);
