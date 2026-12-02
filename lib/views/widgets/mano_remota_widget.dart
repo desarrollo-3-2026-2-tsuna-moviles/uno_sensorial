@@ -1,6 +1,5 @@
 import 'package:flutter/widgets.dart';
 import 'package:vector_math/vector_math_64.dart' as vmath;
-import '../../models/player_model.dart';
 import 'mano_transformada.dart';
 import 'vr_player_widgets.dart';
 
@@ -34,38 +33,4 @@ class ManoRemotaWidget extends StatelessWidget {
       builder: (BuildContext context, bool caraVisible) => OpponentHandFan(cardCount: cardCount),
     );
   }
-}
-
-/// Asigna a cada rival de la mesa la orientación de su teléfono.
-///
-/// - Si el rival de la mesa tiene el mismo id que un jugador de la red, se usa directamente.
-/// - Si no (por ejemplo, mientras la partida en red use jugadores de relleno),
-///   se emparejan por orden de asiento: el 1.º rival de la mesa con el 1.º
-///   jugador remoto, y así sucesivamente.
-///
-/// [mesa] tiene al jugador local en la posición 0, como en `VrTableScene`.
-Map<String, vmath.Quaternion> orientacionesDeRivales({
-  required List<PlayerModel> mesa,
-  required List<PlayerModel> jugadoresRed,
-  required String miId,
-  required Map<String, vmath.Quaternion> orientaciones,
-}) {
-  final Map<String, vmath.Quaternion> resultado = <String, vmath.Quaternion>{};
-  if (mesa.length <= 1 || orientaciones.isEmpty) return resultado;
-
-  final List<PlayerModel> rivalesMesa = mesa.sublist(1);
-  final List<PlayerModel> remotos = jugadoresRed.where((PlayerModel p) => p.id != miId).toList()
-    ..sort((PlayerModel a, PlayerModel b) => a.seatIndex.compareTo(b.seatIndex));
-
-  for (int i = 0; i < rivalesMesa.length; i++) {
-    final String idMesa = rivalesMesa[i].id;
-    final vmath.Quaternion? directa = orientaciones[idMesa];
-    if (directa != null) {
-      resultado[idMesa] = directa;
-    } else if (i < remotos.length) {
-      final vmath.Quaternion? porAsiento = orientaciones[remotos[i].id];
-      if (porAsiento != null) resultado[idMesa] = porAsiento;
-    }
-  }
-  return resultado;
 }

@@ -130,7 +130,16 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
     _startPhysicsLoop();
   }
 
+  void _resetLocalActionState() {
+    _selectedCard = null;
+    _isClockwise = true;
+    _awaitingReverseConfirmation = false;
+    _reverseCount = 0;
+    _unoCount = 0;
+  }
+
   void setupSoloGame({required int botCount, required String difficulty}) {
+    _resetLocalActionState();
     _isMultiplayer = false;
     _botCount = botCount;
     _difficulty = difficulty;
@@ -165,6 +174,7 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
   }
 
   void setupMultiplayerGame(List<PlayerModel> lanPlayers) {
+    _resetLocalActionState();
     _isMultiplayer = true;
     _players.clear();
     _players.addAll(lanPlayers);
@@ -199,11 +209,6 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
       physicsEngine.stepSimulation(0.016);
       notifyListeners();
     });
-  }
-
-  void shoutUno(String playerName) {
-    _statusMessage = '¡$playerName gritó UNO! 🃏';
-    notifyListeners();
   }
 
   @override

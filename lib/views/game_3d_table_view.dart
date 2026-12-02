@@ -11,7 +11,6 @@ import 'vr/pseudo_view.dart';
 import 'widgets/animacion_confirmacion.dart';
 import 'widgets/game_hud_overlay.dart';
 import 'widgets/hud_sensores_overlay.dart';
-import 'widgets/mano_remota_widget.dart';
 import 'widgets/vr_table_scene.dart';
 
 /// Vista unificada del escenario 3D (Solo / Multijugador LAN) en primera persona.
@@ -158,6 +157,12 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
   void _calibrar() {
     widget.sensorViewModel.calibrateCurrentPosition();
     setState(() {
+      if (widget.sensorViewModel.isSimulationMode) {
+        _mousePitchDeg = 0.0;
+        _mouseRollDeg = 0.0;
+        _mouseYawDeg = 0.0;
+        widget.sensorViewModel.updateSimulationAngles(0.0, 0.0, 0.0);
+      }
       _yawOffset = 0.0;
       _pitchOffset = 0.0;
       _handReference = _conjugate(widget.sensorViewModel.rotationQuaternion);

@@ -7,9 +7,9 @@ import 'package:uno_game/models/player_model.dart';
 import 'package:uno_game/services/sensor_service.dart';
 import 'package:uno_game/viewmodels/game_3d_viewmodel.dart';
 import 'package:uno_game/viewmodels/gesture_viewmodel.dart';
+import 'package:uno_game/viewmodels/lobby_viewmodel.dart';
 import 'package:uno_game/views/widgets/animacion_confirmacion.dart';
 import 'package:uno_game/views/widgets/hud_sensores_overlay.dart';
-import 'package:uno_game/views/widgets/mano_remota_widget.dart';
 import 'package:uno_game/views/widgets/mano_transformada.dart';
 import 'package:vector_math/vector_math_64.dart' as vmath;
 
@@ -84,6 +84,24 @@ void main() {
       gestos.dispose();
       await acc.close();
       await gyro.close();
+    });
+
+    test('setupSoloGame reinicia el estado de acciones locales', () {
+      vm.selectCard(_carta(vm, 'c4'));
+      vm.playSelectedCard();
+      vm.confirmReverse();
+      vm.selectCard(_carta(vm, 'c1'));
+      vm.playSelectedCard();
+      vm.callUno();
+      vm.selectCard(_carta(vm, 'c3'));
+
+      vm.setupSoloGame(botCount: 2, difficulty: 'Normal');
+
+      expect(vm.selectedCard, isNull);
+      expect(vm.isClockwise, isTrue);
+      expect(vm.isAwaitingReverseConfirmation, isFalse);
+      expect(vm.reverseCount, 0);
+      expect(vm.unoCount, 0);
     });
   });
 
@@ -192,6 +210,26 @@ void main() {
       await tester.tap(find.text('Cambiar sentido'));
       expect(confirmaciones, 1);
     });
+
+    testWidgets('en pantalla 5" horizontal el aviso de Reversa queda bajo la barra superior (RNF-16)', (
+      WidgetTester tester,
+    ) async {
+      tester.view.physicalSize = const Size(640, 360);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(hud(
+        onCalibrar: () {},
+        esperandoReversa: true,
+        onConfirmarReversa: () {},
+      ));
+
+      expect(tester.takeException(), isNull);
+      expect(tester.getTopLeft(find.text('Cambiar sentido')).dy, greaterThanOrEqualTo(56.0));
+    });
   });
 
   group('ManoTransformada (RF-18, RF-19, RNF-01)', () {
@@ -228,6 +266,13 @@ void main() {
     testWidgets('muestra el reverso al voltear la mano', (WidgetTester tester) async {
       await tester.pumpWidget(mano(vmath.Quaternion.axisAngle(vmath.Vector3(0, 1, 0), pi)));
       expect(find.text('reverso'), findsOneWidget);
+    });
+
+    testWidgets('no reinicia el ticker con un cuaternión sin normalizar equivalente', (WidgetTester tester) async {
+      await tester.pumpWidget(mano(vmath.Quaternion.identity()));
+      await tester.pumpWidget(mano(vmath.Quaternion(0.0, 0.0, 0.0, 0.95)));
+      await tester.pumpAndSettle();
+      expect(find.text('cara'), findsOneWidget);
     });
   });
 
