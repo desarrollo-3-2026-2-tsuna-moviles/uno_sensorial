@@ -578,7 +578,14 @@ class LanNetworkService extends ChangeNotifier {
     if (!_gameStarted) {
       _players.remove(player);
       _playerOrientations.remove(clientId);
+      _revealedHands.remove(clientId);
       _broadcastRoomState();
+      _broadcastToClients(jsonEncode(<String, dynamic>{
+        'type': 'jugador_desconectado',
+        'playerId': clientId,
+        'name': player.name,
+        'replacedByBot': false,
+      }));
       _emitDisconnection(DisconnectionEvent(playerId: clientId, playerName: player.name));
       notifyListeners();
       return;
@@ -586,11 +593,19 @@ class LanNetworkService extends ChangeNotifier {
 
     player.isBot = true;
     _playerOrientations[clientId] = vmath.Quaternion.identity();
+    if (_revealedHands.remove(clientId) != null) {
+      _broadcastToClients(jsonEncode(<String, dynamic>{
+        'type': 'hand_reveal',
+        'playerId': clientId,
+        'cards': <dynamic>[],
+      }));
+    }
     _broadcastRoomState();
     _broadcastToClients(jsonEncode(<String, dynamic>{
       'type': 'jugador_desconectado',
       'playerId': clientId,
       'name': player.name,
+      'replacedByBot': true,
     }));
     _emitDisconnection(DisconnectionEvent(
       playerId: clientId,
@@ -639,6 +654,8 @@ class LanNetworkService extends ChangeNotifier {
           if (_clientSocket != socket) return;
           _clientSocket = null;
           _isConnected = false;
+          _gameStarted = false;
+          stopMotionSync();
           // RF-31: se cayó el anfitrión (o el Wi-Fi de este celular).
           _emitDisconnection(DisconnectionEvent(
             playerId: _players.isNotEmpty ? _players.first.id : 'host_0',
@@ -747,11 +764,23 @@ class LanNetworkService extends ChangeNotifier {
     } else if (type == 'room_state') {
       _updatePlayersFromList(msg['players'] as List<dynamic>);
     } else if (type == 'jugador_desconectado') {
-      // RF-31: el host avisa que un jugador se cayó y ahora lo controla un bot.
+      // RF-31: el host avisa que un jugador salió o fue reemplazado por un bot.
       final Object? id = msg['playerId'];
       final Object? name = msg['name'];
       if (id is! String || name is! String) return;
-      _emitDisconnection(DisconnectionEvent(playerId: id, playerName: name, replacedByBot: true));
+      final bool replacedByBot = msg['replacedByBot'] != false;
+      if (replacedByBot) {
+        _playerOrientations[id] = vmath.Quaternion.identity();
+      } else {
+        _playerOrientations.remove(id);
+      }
+      _revealedHands.remove(id);
+      _emitDisconnection(DisconnectionEvent(
+        playerId: id,
+        playerName: name,
+        replacedByBot: replacedByBot,
+      ));
+      notifyListeners();
     } else if (type == 'start_game') {
       _gameStarted = true;
       notifyListeners();
@@ -881,7 +910,9 @@ class LanNetworkService extends ChangeNotifier {
     Map<String, List<Map<String, dynamic>>>? handsByPlayerId,
   }) {
     if (!_isHost) return;
-    _lastHandsByPlayerId = handsByPlayerId;
+    if (handsByPlayerId != null) {
+      _lastHandsByPlayerId = handsByPlayerId;
+    }
     final List<Map<String, dynamic>>? hostHand = handsByPlayerId?[_myPlayerId];
     final GameStateSnapshot hostState = hostHand != null ? state.copyWithHand(hostHand) : state;
     _latestGameState = hostState;
@@ -929,6 +960,9 @@ class LanNetworkService extends ChangeNotifier {
       if (_disposed || !_isHost || !isBotPlayer(botId)) return;
       final GameActionMessage action = chooseBotAction(botId, hand, top);
       _gameActionController.add(action);
+      if (action.type == 'jugar_carta' && hand.length == 2) {
+        _gameActionController.add(GameActionMessage(playerId: botId, type: 'cantar_uno'));
+      }
     });
   }
 

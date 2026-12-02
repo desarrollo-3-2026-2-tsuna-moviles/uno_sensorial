@@ -89,11 +89,9 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
 
     // Sin anfitrión no hay partida: se vuelve a la pantalla multijugador.
     _lobbyViewModel.stopMotionSync();
-    final Game3DViewModel? gameVM = _multiplayerGameVM;
-    if (gameVM != null) {
-      _multiplayerGameVM = null;
+    if (_multiplayerGameVM != null) {
+      // whenComplete() de push() libera _multiplayerGameVM y llama dispose() tras cerrar la ruta.
       Navigator.of(context).popUntil((Route<dynamic> route) => route.isFirst);
-      gameVM.dispose();
     }
     _lobbyViewModel.disconnect();
     _navigateTo('multiplayer');
@@ -205,14 +203,17 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
           // RF-19: las manos rivales reflejan la orientación de cada teléfono.
           lobbyViewModel: _lobbyViewModel,
           onExit: () {
-            _multiplayerGameVM = null;
-            _lobbyViewModel.stopMotionSync();
             Navigator.of(context).pop();
-            game3DVM.dispose();
           },
         ),
       ),
-    );
+    ).whenComplete(() {
+      if (identical(_multiplayerGameVM, game3DVM)) {
+        _multiplayerGameVM = null;
+      }
+      _lobbyViewModel.stopMotionSync();
+      game3DVM.dispose();
+    });
   }
 
   Future<void> _salirDeSala() async {

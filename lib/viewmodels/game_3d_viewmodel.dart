@@ -201,6 +201,7 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
           isReady: p.isReady,
           cards: cartas,
           rotation: p.rotation,
+          isBot: p.isBot,
         ));
       }
     }

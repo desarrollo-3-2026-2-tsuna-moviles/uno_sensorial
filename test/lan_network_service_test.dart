@@ -410,6 +410,91 @@ void main() {
       expect(a.type, 'robar_carta');
       expect(a.playerId, 'bot');
     });
+
+    test('en la sala de espera otro cliente también recibe la alerta cuando un jugador sale', () async {
+      final LanNetworkService p1 = await join('P1');
+      final LanNetworkService p2 = await join('P2');
+      await waitFor(() => host.players.length == 3 && p2.players.length == 3);
+
+      final List<DisconnectionEvent> p2Events = <DisconnectionEvent>[];
+      final sub = p2.disconnections.listen(p2Events.add);
+
+      await p1.stopService();
+      clients.remove(p1);
+
+      await waitFor(() => p2Events.isNotEmpty);
+      expect(p2Events.first.playerName, 'P1');
+      expect(p2Events.first.replacedByBot, isFalse);
+      await sub.cancel();
+    });
+
+    test('al desconectarse en partida se reinicia la orientación y se ocultan las cartas reveladas del rival', () async {
+      final LanNetworkService p1 = await join('P1');
+      final LanNetworkService p2 = await join('P2');
+      await waitFor(() => host.players.length == 3);
+      host.sendStartGame();
+      await waitFor(() => p1.gameStarted && p2.gameStarted);
+
+      final String p1Id = p1.myPlayerId;
+      final vmath.Quaternion tilted = vmath.Quaternion.euler(0.5, 0.3, 0.2);
+      p1.sendLocalMotion(tilted);
+      p1.sendHandReveal(const <UnoCard>[
+        UnoCard(id: 'r1', color: UnoColor.red, type: UnoType.number, number: 4),
+      ]);
+      await waitFor(() =>
+          p2.playerOrientations[p1Id] != null &&
+          (p2.playerOrientations[p1Id]!.w - 1.0).abs() > 0.01 &&
+          p2.revealedHands[p1Id]?.length == 1);
+
+      await p1.stopService();
+      clients.remove(p1);
+
+      await waitFor(() => !p2.revealedHands.containsKey(p1Id));
+      final vmath.Quaternion? resetQ = p2.playerOrientations[p1Id];
+      expect(resetQ, isNotNull);
+      expect(resetQ!.x, closeTo(0.0, 1e-6));
+      expect(resetQ.y, closeTo(0.0, 1e-6));
+      expect(resetQ.z, closeTo(0.0, 1e-6));
+      expect(resetQ.w, closeTo(1.0, 1e-6));
+    });
+
+    test('si se desconecta en su propio turno con 2 cartas, el bot juega y canta UNO', () async {
+      final LanNetworkService p1 = await join('P1');
+      await waitFor(() => host.players.length == 2);
+      host.sendStartGame();
+      final String p1Id = p1.myPlayerId;
+      final int p1Seat = p1.mySeatIndex;
+
+      host.broadcastGameState(
+        GameStateSnapshot(
+          hand: const <Map<String, dynamic>>[],
+          cardCounts: <String, int>{host.myPlayerId: 3, p1Id: 2},
+          topCard: const <String, dynamic>{'id': 'top', 'color': 'red', 'type': 'number', 'number': 5},
+          currentTurnSeat: p1Seat,
+          direction: 1,
+        ),
+        handsByPlayerId: <String, List<Map<String, dynamic>>>{
+          p1Id: const <Map<String, dynamic>>[
+            <String, dynamic>{'id': 'b1', 'color': 'blue', 'type': 'number', 'number': 2},
+            <String, dynamic>{'id': 'b2', 'color': 'green', 'type': 'number', 'number': 5},
+          ],
+        },
+      );
+
+      final List<GameActionMessage> actions = <GameActionMessage>[];
+      final sub = host.gameActions.listen(actions.add);
+
+      await p1.stopService();
+      clients.remove(p1);
+
+      await waitFor(() => actions.length >= 2);
+      expect(actions[0].playerId, p1Id);
+      expect(actions[0].type, 'jugar_carta');
+      expect(actions[0].payload['cardId'], 'b2');
+      expect(actions[1].playerId, p1Id);
+      expect(actions[1].type, 'cantar_uno');
+      await sub.cancel();
+    });
   });
 
   test('RF-28: sincroniza estado listo (isReady) de los clientes y allPlayersReady', () async {
