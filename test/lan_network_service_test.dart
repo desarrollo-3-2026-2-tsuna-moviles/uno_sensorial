@@ -281,4 +281,133 @@ void main() {
       expect(p1.latestGameState!.cardCounts['host_0'], 1);
     });
   });
+
+  group('RF-31: desconexiones y reemplazo por bots', () {
+    test('en la sala de espera el jugador que se va sale de la lista y se avisa', () async {
+      final LanNetworkService p1 = await join('P1');
+      await waitFor(() => host.players.length == 2);
+
+      final List<DisconnectionEvent> events = <DisconnectionEvent>[];
+      final sub = host.disconnections.listen(events.add);
+
+      await p1.stopService();
+      clients.remove(p1);
+      await waitFor(() => host.players.length == 1 && events.isNotEmpty);
+      expect(events.first.playerName, 'P1');
+      expect(events.first.replacedByBot, isFalse);
+      await sub.cancel();
+    });
+
+    test('con la partida iniciada el jugador conserva su asiento y lo reemplaza un bot', () async {
+      final LanNetworkService p1 = await join('P1');
+      final LanNetworkService p2 = await join('P2');
+      await waitFor(() => host.players.length == 3);
+      host.sendStartGame();
+      await waitFor(() => p2.gameStarted);
+
+      final List<DisconnectionEvent> hostEvents = <DisconnectionEvent>[];
+      final List<DisconnectionEvent> p2Events = <DisconnectionEvent>[];
+      final sub1 = host.disconnections.listen(hostEvents.add);
+      final sub2 = p2.disconnections.listen(p2Events.add);
+      final String p1Id = p1.myPlayerId;
+
+      await p1.stopService();
+      clients.remove(p1);
+
+      await waitFor(() => hostEvents.isNotEmpty && p2Events.isNotEmpty);
+      expect(host.players.length, 3, reason: 'el asiento no se libera');
+      expect(host.isBotPlayer(p1Id), isTrue);
+      expect(hostEvents.first.replacedByBot, isTrue);
+      expect(hostEvents.first.playerName, 'P1');
+      expect(p2Events.first.playerId, p1Id);
+      expect(p2Events.first.replacedByBot, isTrue);
+      await waitFor(() => p2.isBotPlayer(p1Id)); // llega por room_state
+      await sub1.cancel();
+      await sub2.cancel();
+    });
+
+    test('cuando es el turno del bot, el host emite su jugada por gameActions', () async {
+      final LanNetworkService p1 = await join('P1');
+      await waitFor(() => host.players.length == 2);
+      host.sendStartGame();
+      final String p1Id = p1.myPlayerId;
+      final int p1Seat = p1.mySeatIndex;
+
+      await p1.stopService();
+      clients.remove(p1);
+      await waitFor(() => host.isBotPlayer(p1Id));
+
+      final List<GameActionMessage> actions = <GameActionMessage>[];
+      final sub = host.gameActions.listen(actions.add);
+
+      host.broadcastGameState(
+        GameStateSnapshot(
+          hand: const <Map<String, dynamic>>[],
+          cardCounts: <String, int>{host.myPlayerId: 3, p1Id: 2},
+          topCard: const <String, dynamic>{'id': 'top', 'color': 'red', 'type': 'number', 'number': 5},
+          currentTurnSeat: p1Seat,
+          direction: 1,
+        ),
+        handsByPlayerId: <String, List<Map<String, dynamic>>>{
+          p1Id: const <Map<String, dynamic>>[
+            <String, dynamic>{'id': 'b1', 'color': 'blue', 'type': 'number', 'number': 2},
+            <String, dynamic>{'id': 'b2', 'color': 'green', 'type': 'number', 'number': 5},
+          ],
+        },
+      );
+
+      await waitFor(() => actions.isNotEmpty);
+      expect(actions.first.playerId, p1Id);
+      expect(actions.first.type, 'jugar_carta');
+      expect(actions.first.payload['cardId'], 'b2');
+      await sub.cancel();
+    });
+
+    test('el cliente recibe alerta si se cae el anfitrión, pero no si sale él mismo', () async {
+      final LanNetworkService p1 = await join('P1');
+      final LanNetworkService p2 = await join('P2');
+      await waitFor(() => host.players.length == 3);
+
+      final List<DisconnectionEvent> p1Events = <DisconnectionEvent>[];
+      final List<DisconnectionEvent> p2Events = <DisconnectionEvent>[];
+      final sub1 = p1.disconnections.listen(p1Events.add);
+      final sub2 = p2.disconnections.listen(p2Events.add);
+
+      await p2.stopService(); // salida voluntaria
+      clients.remove(p2);
+      await host.stopService(); // se cae el anfitrión
+
+      await waitFor(() => p1Events.any((DisconnectionEvent e) => e.hostLost));
+      expect(p1.isConnected, isFalse);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(p2Events.where((DisconnectionEvent e) => e.hostLost), isEmpty);
+      await sub1.cancel();
+      await sub2.cancel();
+    });
+
+    test('estrategia del bot: carta válida, luego comodín con su mejor color, si no roba', () {
+      const Map<String, dynamic> top = <String, dynamic>{'color': 'red', 'type': 'skip'};
+
+      GameActionMessage a = LanNetworkService.chooseBotAction('bot', const <Map<String, dynamic>>[
+        <String, dynamic>{'id': 'w', 'color': 'wild', 'type': 'wild'},
+        <String, dynamic>{'id': 's', 'color': 'blue', 'type': 'skip'},
+      ], top);
+      expect(a.type, 'jugar_carta');
+      expect(a.payload['cardId'], 's', reason: 'mismo símbolo antes que el comodín');
+
+      a = LanNetworkService.chooseBotAction('bot', const <Map<String, dynamic>>[
+        <String, dynamic>{'id': 'g1', 'color': 'green', 'type': 'number', 'number': 1},
+        <String, dynamic>{'id': 'g2', 'color': 'green', 'type': 'number', 'number': 2},
+        <String, dynamic>{'id': 'w4', 'color': 'wild', 'type': 'wildDrawFour'},
+      ], top);
+      expect(a.payload['cardId'], 'w4');
+      expect(a.payload['color'], 'green');
+
+      a = LanNetworkService.chooseBotAction('bot', const <Map<String, dynamic>>[
+        <String, dynamic>{'id': 'y', 'color': 'yellow', 'type': 'number', 'number': 3},
+      ], top);
+      expect(a.type, 'robar_carta');
+      expect(a.playerId, 'bot');
+    });
+  });
 }

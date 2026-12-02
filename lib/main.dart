@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'services/lan_network_service.dart';
@@ -64,16 +65,78 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
   late final LanNetworkService _netService;
   late final LobbyViewModel _lobbyViewModel;
 
+  // RF-31: alertas de desconexión
+  StreamSubscription<DisconnectionEvent>? _disconnectionSub;
+  Game3DViewModel? _multiplayerGameVM; // partida LAN abierta (null si no hay)
+
   @override
   void initState() {
     super.initState();
     _sensorViewModel = SensorViewModel();
     _netService = LanNetworkService();
     _lobbyViewModel = LobbyViewModel(netService: _netService);
+    _disconnectionSub = _lobbyViewModel.disconnections.listen(_onDisconnection);
+  }
+
+  /// RF-31: muestra la alerta visual de desconexión.
+  void _onDisconnection(DisconnectionEvent event) {
+    if (!mounted) return;
+
+    if (!event.hostLost) {
+      _mostrarAlertaDesconexion(event);
+      return;
+    }
+
+    // Sin anfitrión no hay partida: se vuelve a la pantalla multijugador.
+    _lobbyViewModel.stopMotionSync();
+    final Game3DViewModel? gameVM = _multiplayerGameVM;
+    if (gameVM != null) {
+      _multiplayerGameVM = null;
+      Navigator.of(context).popUntil((Route<dynamic> route) => route.isFirst);
+      gameVM.dispose();
+    }
+    _lobbyViewModel.disconnect();
+    _navigateTo('multiplayer');
+    showDialog<void>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        icon: const Icon(Icons.wifi_off, color: Color(0xFFE63946), size: 36),
+        title: const Text('Conexión perdida'),
+        content: const Text('Se perdió la conexión con el anfitrión de la sala. La partida terminó.'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Aceptar'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _mostrarAlertaDesconexion(DisconnectionEvent event) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: const Color(0xFF2A1A1A),
+        duration: const Duration(seconds: 4),
+        content: Row(
+          children: <Widget>[
+            Icon(
+              event.replacedByBot ? Icons.smart_toy : Icons.person_off,
+              color: const Color(0xFFFFD60A),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(event.message, style: const TextStyle(color: Colors.white)),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
   void dispose() {
+    _disconnectionSub?.cancel();
     _sensorViewModel.dispose();
     _lobbyViewModel.dispose();
     _netService.dispose();
@@ -127,12 +190,14 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
 
     _lobbyViewModel.startMotionSync(() => _sensorViewModel.rotationQuaternion);
 
+    _multiplayerGameVM = game3DVM;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => Game3DTableView(
           game3DViewModel: game3DVM,
           sensorViewModel: _sensorViewModel,
           onExit: () {
+            _multiplayerGameVM = null;
             _lobbyViewModel.stopMotionSync();
             Navigator.of(context).pop();
             game3DVM.dispose();
