@@ -52,8 +52,10 @@ class GameViewModel extends ChangeNotifier {
 
   bool get unoCalled => _unoCalled;
 
-  /// Juego local: siempre es tu turno, salvo mientras se confirma una Reversa.
-  bool get isMyTurn => !_awaitingReverseConfirmation;
+  bool get isGameOver => localPlayer.cards.isEmpty;
+
+  /// Juego local: siempre es tu turno, salvo al terminar o mientras se confirma una Reversa.
+  bool get isMyTurn => !isGameOver && !_awaitingReverseConfirmation;
 
   /// RF-22: se puede cantar UNO con 1 carta, o con 2 cuando estás por jugar una.
   bool get canCallUno {
@@ -137,7 +139,9 @@ class GameViewModel extends ChangeNotifier {
   bool playSelectedCard() {
     final UnoCard? card = _selectedCard;
 
-    if (_awaitingReverseConfirmation) {
+    if (isGameOver) {
+      _statusMessage = 'La partida ya terminó';
+    } else if (_awaitingReverseConfirmation) {
       _statusMessage = 'Primero confirma el cambio de sentido (gira el teléfono)';
     } else if (card == null) {
       _statusMessage = 'Selecciona una carta antes de lanzarla';
@@ -150,14 +154,20 @@ class GameViewModel extends ChangeNotifier {
       _statusMessage = 'Jugaste ${card.displayLabel}';
 
       if (localPlayer.cards.isEmpty) {
+        _unoCalled = false;
         _statusMessage = '¡Ganaste la partida!';
-      } else if (localPlayer.cards.length == 1 && !_unoCalled) {
-        _statusMessage = 'Jugaste ${card.displayLabel}. ¡Te faltó cantar UNO!';
-      }
+      } else {
+        if (localPlayer.cards.length != 1) _unoCalled = false;
+        final bool missedUno = localPlayer.cards.length == 1 && !_unoCalled;
 
-      if (card.type == UnoType.reverse) {
-        _awaitingReverseConfirmation = true;
-        _statusMessage = 'Reversa: gira el teléfono para cambiar el sentido';
+        if (card.type == UnoType.reverse) {
+          _awaitingReverseConfirmation = true;
+          _statusMessage = missedUno
+              ? 'Jugaste ${card.displayLabel}. ¡Te faltó cantar UNO! Gira el teléfono para cambiar el sentido'
+              : 'Reversa: gira el teléfono para cambiar el sentido';
+        } else if (missedUno) {
+          _statusMessage = 'Jugaste ${card.displayLabel}. ¡Te faltó cantar UNO!';
+        }
       }
 
       notifyListeners();
@@ -170,6 +180,11 @@ class GameViewModel extends ChangeNotifier {
 
   /// Roba una carta del mazo (alternativa cuando no tienes jugada válida).
   void drawCard() {
+    if (isGameOver) {
+      _statusMessage = 'La partida ya terminó';
+      notifyListeners();
+      return;
+    }
     if (_awaitingReverseConfirmation) {
       _statusMessage = 'Primero confirma el cambio de sentido (gira el teléfono)';
       notifyListeners();
@@ -180,7 +195,7 @@ class GameViewModel extends ChangeNotifier {
       _statusMessage = 'No quedan cartas en el mazo';
     } else {
       localPlayer.cards.add(card);
-      if (localPlayer.cards.length > 2) _unoCalled = false;
+      _unoCalled = false;
       _statusMessage = 'Robaste ${card.displayLabel}';
     }
     notifyListeners();

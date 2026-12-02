@@ -117,6 +117,10 @@ class SensorService {
     required void Function(vmath.Quaternion q) onSensorUpdate,
     required void Function(String status) onStatusUpdate,
   }) {
+    _accSubscription?.cancel();
+    _gyroSubscription?.cancel();
+    _magSubscription?.cancel();
+
     void setStatus(String status) {
       if (statusText == status) return;
       statusText = status;
@@ -151,6 +155,16 @@ class SensorService {
     _gyroSubscription = gyroscopeEventStream(samplingPeriod: samplingPeriod).listen(
       (GyroscopeEvent event) {
         hasGyroscope = true;
+
+        // Quitar el desvío constante del giroscopio (y aprenderlo si el celular está quieto)
+        // y emitir muestras para gestos incluso si la fusión con giroscopio está apagada.
+        final vmath.Vector3 raw = vmath.Vector3(event.x, event.y, event.z);
+        _updateGyroBias(raw);
+        final vmath.Vector3 corrected = raw - _gyroBias;
+        _gyroscopeSamples.add(
+          SensorSample(_remapToScreen(corrected.x, corrected.y, corrected.z), event.timestamp),
+        );
+
         if (!useGyroscope) {
           _lastGyroTimestamp = null;
           _gyroSpeed = 0.0;
@@ -164,14 +178,7 @@ class SensorService {
         final double dt = event.timestamp.difference(last).inMicroseconds / 1e6;
         if (dt <= 0 || dt > _maxGyroDt) return;
 
-        // Quitar el desvío constante del giroscopio (y aprenderlo si el celular está quieto).
-        final vmath.Vector3 raw = vmath.Vector3(event.x, event.y, event.z);
-        _updateGyroBias(raw);
-        final vmath.Vector3 corrected = raw - _gyroBias;
         _gyroSpeed = corrected.length;
-        _gyroscopeSamples.add(
-          SensorSample(_remapToScreen(corrected.x, corrected.y, corrected.z), event.timestamp),
-        );
 
         final vmath.Vector3 omega = _gyroToModelAxes(corrected.x, corrected.y, corrected.z);
         final double speed = omega.length;
