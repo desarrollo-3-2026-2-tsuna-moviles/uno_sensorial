@@ -6,10 +6,11 @@ import '../models/physics_body_model.dart';
 import '../models/player_model.dart';
 import '../services/mock_physics_service.dart';
 import '../services/physics_engine_interface.dart';
+import 'acciones_juego_local.dart';
 
 /// ViewModel que unifica el escenario 3D para Solo Mode y Multijugador LAN,
 /// alimentándose de la interfaz abstracta del motor de físicas.
-class Game3DViewModel extends ChangeNotifier {
+class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
   final PhysicsEngineInterface physicsEngine = MockPhysicsService();
   Timer? _physicsLoopTimer;
 
@@ -22,12 +23,107 @@ class Game3DViewModel extends ChangeNotifier {
   final int _currentTurnIndex = 0;
   String _statusMessage = 'Escenario 3D Iniciado';
 
+  // Acciones del jugador local (RF-20 a RF-24)
+  UnoCard? _selectedCard;
+  bool _isClockwise = true;
+  bool _awaitingReverseConfirmation = false;
+  int _reverseCount = 0;
+  int _unoCount = 0;
+
   List<PlayerModel> get players => List<PlayerModel>.unmodifiable(_players);
   List<UnoCard> get discardPile => List<UnoCard>.unmodifiable(_discardPile);
   UnoCard? get topCard => _discardPile.isNotEmpty ? _discardPile.last : null;
   int get currentTurnIndex => _currentTurnIndex;
   String get statusMessage => _statusMessage;
   bool get isMultiplayer => _isMultiplayer;
+
+  /// Mano del jugador local (el primero de la lista de jugadores).
+  List<UnoCard> get localHand => _players.isEmpty ? const <UnoCard>[] : _players.first.cards;
+
+  @override
+  UnoCard? get selectedCard => _selectedCard;
+  @override
+  bool get isClockwise => _isClockwise;
+  @override
+  bool get isAwaitingReverseConfirmation => _awaitingReverseConfirmation;
+  @override
+  int get reverseCount => _reverseCount;
+  @override
+  int get unoCount => _unoCount;
+
+  /// RF-22: se puede cantar UNO con 1 carta, o con 2 cuando estás por jugar una.
+  @override
+  bool get canCallUno {
+    final int count = localHand.length;
+    return count == 1 || (count == 2 && !_awaitingReverseConfirmation);
+  }
+
+  /// RF-10: si la carta se puede jugar sobre la carta superior.
+  bool isValidPlay(UnoCard card) => esJugadaValida(card, topCard);
+
+  /// Selecciona (o deselecciona) una carta de la mano local.
+  void selectCard(UnoCard card) {
+    if (!localHand.contains(card)) return;
+    _selectedCard = identical(_selectedCard, card) ? null : card;
+    _statusMessage = _selectedCard == null
+        ? 'Carta deseleccionada'
+        : 'Seleccionada ${_selectedCard!.displayLabel}: lánzala con un gesto o con "Lanzar Carta"';
+    notifyListeners();
+  }
+
+  /// RF-20 / RF-24: juega la carta seleccionada aplicando la validación de RF-10.
+  @override
+  bool playSelectedCard() {
+    final UnoCard? card = _selectedCard;
+    bool played = false;
+
+    if (_awaitingReverseConfirmation) {
+      _statusMessage = 'Primero confirma el cambio de sentido (gira el teléfono)';
+    } else if (card == null) {
+      _statusMessage = 'Selecciona una carta antes de lanzarla';
+    } else if (!isValidPlay(card)) {
+      _statusMessage = 'No puedes jugar ${card.displayLabel} sobre ${topCard?.displayLabel}';
+    } else {
+      _players.first.cards.remove(card);
+      _discardPile.add(card);
+      _selectedCard = null;
+      _statusMessage = 'Jugaste ${card.displayLabel}';
+      if (card.type == UnoType.reverse) {
+        _awaitingReverseConfirmation = true;
+        _statusMessage = 'Reversa: gira el teléfono para cambiar el sentido';
+      }
+      played = true;
+    }
+
+    notifyListeners();
+    return played;
+  }
+
+  /// RF-21: confirma el cambio de sentido tras jugar una Reversa.
+  @override
+  bool confirmReverse() {
+    if (!_awaitingReverseConfirmation) return false;
+    _isClockwise = !_isClockwise;
+    _awaitingReverseConfirmation = false;
+    _reverseCount++;
+    _statusMessage = 'Sentido cambiado: ${_isClockwise ? 'horario' : 'antihorario'}';
+    notifyListeners();
+    return true;
+  }
+
+  /// RF-22: canta "¡UNO!" si las cartas lo permiten.
+  @override
+  bool callUno() {
+    if (!canCallUno) {
+      _statusMessage = 'Solo puedes cantar UNO con 1 carta, o con 2 en tu turno';
+      notifyListeners();
+      return false;
+    }
+    _unoCount++;
+    _statusMessage = '¡Tú gritaste UNO! 🃏';
+    notifyListeners();
+    return true;
+  }
 
   Game3DViewModel() {
     _initPhysics();
@@ -48,6 +144,8 @@ class Game3DViewModel extends ChangeNotifier {
         const UnoCard(id: 'c1', color: UnoColor.red, type: UnoType.number, number: 7),
         const UnoCard(id: 'c2', color: UnoColor.yellow, type: UnoType.drawTwo),
         const UnoCard(id: 'c3', color: UnoColor.green, type: UnoType.number, number: 3),
+        // Reversa de prueba para poder probar el gesto de cambio de sentido (RF-21).
+        const UnoCard(id: 'c4', color: UnoColor.red, type: UnoType.reverse),
       ],
     ));
 

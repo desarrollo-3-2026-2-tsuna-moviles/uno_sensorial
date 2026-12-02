@@ -132,6 +132,8 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
         builder: (_) => Game3DTableView(
           game3DViewModel: game3DVM,
           sensorViewModel: _sensorViewModel,
+          // RF-19: las manos rivales reflejan la orientación de cada teléfono.
+          lobbyViewModel: _lobbyViewModel,
           onExit: () {
             _lobbyViewModel.stopMotionSync();
             Navigator.of(context).pop();

@@ -2,13 +2,14 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import '../services/gesture_service.dart';
 import '../services/sensor_service.dart';
-import 'game_viewmodel.dart';
+import 'acciones_juego_local.dart';
 import 'sensor_viewmodel.dart';
 
 /// ViewModel que traduce los gestos detectados (RF-20 a RF-22) en acciones del juego.
 ///
-/// Cada gesto llama al mismo método del [GameViewModel] que su botón táctil
-/// equivalente, así ambas vías aplican exactamente las mismas reglas.
+/// Cada gesto llama al mismo método de [AccionesJuegoLocal] que su botón táctil
+/// equivalente, así ambas vías aplican exactamente las mismas reglas. Funciona
+/// con cualquier mesa cuyo ViewModel implemente [AccionesJuegoLocal].
 class GestureViewModel extends ChangeNotifier {
   GestureViewModel({
     required this.gameViewModel,
@@ -32,7 +33,7 @@ class GestureViewModel extends ChangeNotifier {
     _syncWithGame();
   }
 
-  final GameViewModel gameViewModel;
+  final AccionesJuegoLocal gameViewModel;
   late final GestureService _service;
   StreamSubscription<SensorSample>? _accSubscription;
   StreamSubscription<SensorSample>? _gyroSubscription;

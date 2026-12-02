@@ -2,13 +2,14 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import '../models/card_model.dart';
 import '../models/player_model.dart';
+import 'acciones_juego_local.dart';
 
 /// ViewModel que gestiona la lógica del juego UNO del jugador local:
 /// baraja, mano, validación de jugadas (RF-10), Reversa (RF-21) y "¡UNO!" (RF-22).
 ///
 /// Por ahora el juego es local (un solo dispositivo): la sincronización de la
 /// partida por red se implementa en otro issue, así que siempre es tu turno.
-class GameViewModel extends ChangeNotifier {
+class GameViewModel extends ChangeNotifier implements AccionesJuegoLocal {
   GameViewModel({
     Random? random,
     int initialHandSize = 7,
@@ -34,23 +35,31 @@ class GameViewModel extends ChangeNotifier {
   bool _awaitingReverseConfirmation = false;
   int _reverseCount = 0;
   bool _unoCalled = false;
+  int _unoCount = 0;
   String _statusMessage = '¡Bienvenido a UNO LAN 3D! Toca una carta para seleccionarla.';
 
   List<UnoCard> get hand => List<UnoCard>.unmodifiable(localPlayer.cards);
   List<UnoCard> get discardPile => List<UnoCard>.unmodifiable(_discardPile);
   UnoCard? get topCard => _discardPile.isNotEmpty ? _discardPile.last : null;
+  @override
   UnoCard? get selectedCard => _selectedCard;
+  @override
   bool get isClockwise => _isClockwise;
   String get statusMessage => _statusMessage;
 
   /// RF-21: tras jugar una Reversa, el cambio de sentido espera un giro del teléfono
   /// (o el botón táctil equivalente).
+  @override
   bool get isAwaitingReverseConfirmation => _awaitingReverseConfirmation;
 
   /// Número de cambios de sentido confirmados (sirve para disparar la animación).
+  @override
   int get reverseCount => _reverseCount;
 
   bool get unoCalled => _unoCalled;
+
+  @override
+  int get unoCount => _unoCount;
 
   bool get isGameOver => localPlayer.cards.isEmpty;
 
@@ -58,6 +67,7 @@ class GameViewModel extends ChangeNotifier {
   bool get isMyTurn => !isGameOver && !_awaitingReverseConfirmation;
 
   /// RF-22: se puede cantar UNO con 1 carta, o con 2 cuando estás por jugar una.
+  @override
   bool get canCallUno {
     final int count = localPlayer.cards.length;
     return count == 1 || (count == 2 && isMyTurn);
@@ -111,18 +121,7 @@ class GameViewModel extends ChangeNotifier {
 
   /// RF-10: una carta se puede jugar si coincide en color, número o símbolo
   /// con la carta superior, o si es comodín.
-  bool isValidPlay(UnoCard card) {
-    final UnoCard? top = topCard;
-    if (top == null) return true;
-    if (card.color == UnoColor.wild) return true;
-    // Simplificación: aún no hay selector de color para comodines, así que
-    // sobre un comodín se acepta cualquier carta.
-    if (top.color == UnoColor.wild) return true;
-    if (card.color == top.color) return true;
-    if (card.type == UnoType.number && top.type == UnoType.number && card.number == top.number) return true;
-    if (card.type != UnoType.number && card.type == top.type) return true;
-    return false;
-  }
+  bool isValidPlay(UnoCard card) => esJugadaValida(card, topCard);
 
   /// Selecciona (o deselecciona) una carta de la mano.
   void selectCard(UnoCard card) {
@@ -136,6 +135,7 @@ class GameViewModel extends ChangeNotifier {
 
   /// RF-20: juega la carta seleccionada aplicando la validación de RF-10.
   /// La llaman tanto el gesto de lanzar como el botón táctil "Jugar".
+  @override
   bool playSelectedCard() {
     final UnoCard? card = _selectedCard;
 
@@ -203,6 +203,7 @@ class GameViewModel extends ChangeNotifier {
 
   /// RF-21: confirma el cambio de sentido tras jugar una Reversa.
   /// La llaman tanto el gesto de giro como el botón táctil "Cambiar sentido".
+  @override
   bool confirmReverse() {
     if (!_awaitingReverseConfirmation) return false;
     _isClockwise = !_isClockwise;
@@ -215,6 +216,7 @@ class GameViewModel extends ChangeNotifier {
 
   /// RF-22: canta "¡UNO!" si las cartas lo permiten.
   /// La llaman tanto el gesto de sacudida como el botón táctil "¡UNO!".
+  @override
   bool callUno() {
     if (!canCallUno) {
       _statusMessage = 'Solo puedes cantar UNO con 1 carta, o con 2 en tu turno';
@@ -222,6 +224,7 @@ class GameViewModel extends ChangeNotifier {
       return false;
     }
     _unoCalled = true;
+    _unoCount++;
     _statusMessage = '¡UNO!';
     notifyListeners();
     return true;
