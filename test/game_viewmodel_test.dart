@@ -107,5 +107,53 @@ void main() {
       game.drawCard();
       expect(game.unoCalled, isFalse);
     });
+
+    test('robar de 1 a 2 cartas también anula el UNO cantado', () {
+      game.debugSetState(hand: <UnoCard>[red7, wild], top: red5);
+      expect(game.callUno(), isTrue);
+      game.selectCard(red7);
+      expect(game.playSelectedCard(), isTrue);
+      expect(game.hand.length, 1);
+
+      game.drawCard();
+      expect(game.hand.length, 2);
+      expect(game.unoCalled, isFalse);
+
+      game.selectCard(wild);
+      expect(game.playSelectedCard(), isTrue);
+      expect(game.statusMessage, contains('¡Te faltó cantar UNO!'));
+    });
+  });
+
+  group('Fin de partida y Reversa al final', () {
+    test('jugar Reversa como última carta gana la partida sin esperar giro', () {
+      game.debugSetState(hand: <UnoCard>[redReverse], top: red5);
+      game.selectCard(redReverse);
+      expect(game.playSelectedCard(), isTrue);
+
+      expect(game.isGameOver, isTrue);
+      expect(game.isAwaitingReverseConfirmation, isFalse);
+      expect(game.statusMessage, '¡Ganaste la partida!');
+    });
+
+    test('jugar Reversa dejando 1 carta sin cantar UNO conserva el aviso de UNO', () {
+      game.debugSetState(hand: <UnoCard>[redReverse, green2], top: red5);
+      game.selectCard(redReverse);
+      expect(game.playSelectedCard(), isTrue);
+
+      expect(game.isAwaitingReverseConfirmation, isTrue);
+      expect(game.statusMessage, contains('¡Te faltó cantar UNO!'));
+    });
+
+    test('tras ganar la partida no se puede robar ni cantar UNO', () {
+      game.debugSetState(hand: <UnoCard>[red7], top: red5);
+      game.selectCard(red7);
+      expect(game.playSelectedCard(), isTrue);
+      expect(game.isGameOver, isTrue);
+
+      game.drawCard();
+      expect(game.hand, isEmpty);
+      expect(game.callUno(), isFalse);
+    });
   });
 }

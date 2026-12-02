@@ -12,13 +12,20 @@ import 'sensor_viewmodel.dart';
 class GestureViewModel extends ChangeNotifier {
   GestureViewModel({
     required this.gameViewModel,
-    required SensorViewModel sensorViewModel,
-  }) {
+    SensorViewModel? sensorViewModel,
+    Stream<SensorSample>? accelerometerSamples,
+    Stream<SensorSample>? gyroscopeSamples,
+  }) : assert(
+          sensorViewModel != null || (accelerometerSamples != null && gyroscopeSamples != null),
+          'Provide sensorViewModel or both sample streams',
+        ) {
     _service = GestureService(onGesture: _onGesture);
-    _accSubscription = sensorViewModel.accelerometerSamples.listen(
+    final Stream<SensorSample> accStream = accelerometerSamples ?? sensorViewModel!.accelerometerSamples;
+    final Stream<SensorSample> gyroStream = gyroscopeSamples ?? sensorViewModel!.gyroscopeSamples;
+    _accSubscription = accStream.listen(
       (SensorSample s) => _service.addAccelerometer(s.value, s.timestamp),
     );
-    _gyroSubscription = sensorViewModel.gyroscopeSamples.listen(
+    _gyroSubscription = gyroStream.listen(
       (SensorSample s) => _service.addGyroscope(s.value, s.timestamp),
     );
     gameViewModel.addListener(_syncWithGame);
@@ -49,6 +56,20 @@ class GestureViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// RF-22 / RF-08: umbral configurable de la sacudida para cantar UNO (m/s²).
+  double get unoShakeThreshold => _service.unoShakeThreshold;
+  set unoShakeThreshold(double value) {
+    _service.unoShakeThreshold = value;
+    notifyListeners();
+  }
+
+  /// RF-21 / RF-08: ángulo configurable para confirmar la Reversa (rad).
+  double get twistAngleThreshold => _service.twistAngleThreshold;
+  set twistAngleThreshold(double value) {
+    _service.twistAngleThreshold = value;
+    notifyListeners();
+  }
+
   void toggleGestures() {
     _gesturesEnabled = !_gesturesEnabled;
     notifyListeners();
@@ -64,14 +85,13 @@ class GestureViewModel extends ChangeNotifier {
 
     switch (gesture) {
       case GestureType.throwCard:
-        // RF-20: solo con una carta seleccionada.
-        if (gameViewModel.selectedCard == null) return;
-        gameViewModel.playSelectedCard();
+        // RF-20: solo con una carta seleccionada y jugada válida.
+        if (gameViewModel.selectedCard == null || !gameViewModel.playSelectedCard()) return;
       case GestureType.reverseTwist:
-        if (!gameViewModel.isAwaitingReverseConfirmation) return;
-        gameViewModel.confirmReverse();
+        if (!gameViewModel.isAwaitingReverseConfirmation || !gameViewModel.confirmReverse()) return;
       case GestureType.unoShake:
-        gameViewModel.callUno();
+        // RF-22 / RNF-08: no disparar ni mostrar feedback si no corresponde cantar UNO.
+        if (!gameViewModel.canCallUno || !gameViewModel.callUno()) return;
     }
 
     _lastGesture = gesture;

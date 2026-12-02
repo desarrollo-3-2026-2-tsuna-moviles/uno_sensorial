@@ -504,6 +504,7 @@ class _HandHud extends StatelessWidget {
   Widget build(BuildContext context) {
     final List<UnoCard> hand = gameViewModel.hand;
     final UnoCard? selected = gameViewModel.selectedCard;
+    final bool canAct = !gameViewModel.isGameOver && !gameViewModel.isAwaitingReverseConfirmation;
 
     return Container(
       padding: const EdgeInsets.only(top: 8, bottom: 8),
@@ -523,19 +524,19 @@ class _HandHud extends StatelessWidget {
               mainAxisAlignment: MainAxisAlignment.center,
               children: <Widget>[
                 OutlinedButton.icon(
-                  onPressed: gameViewModel.drawCard,
+                  onPressed: canAct ? gameViewModel.drawCard : null,
                   icon: const Icon(Icons.add_card, size: 18),
                   label: const Text('Robar'),
                 ),
                 const SizedBox(width: 8),
                 ElevatedButton.icon(
-                  onPressed: selected == null ? null : gameViewModel.playSelectedCard,
+                  onPressed: (selected != null && canAct) ? gameViewModel.playSelectedCard : null,
                   icon: const Icon(Icons.send, size: 18),
                   label: const Text('Jugar'),
                 ),
                 const SizedBox(width: 8),
                 ElevatedButton(
-                  onPressed: gameViewModel.callUno,
+                  onPressed: gameViewModel.isGameOver ? null : gameViewModel.callUno,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: gameViewModel.canCallUno ? Colors.red : Colors.red.shade900,
                     foregroundColor: Colors.yellow,
@@ -557,6 +558,7 @@ class _HandHud extends StatelessWidget {
                   final bool isSelected = identical(card, selected);
                   final bool isPlayable = gameViewModel.isValidPlay(card);
                   return GestureDetector(
+                    key: ValueKey<String>(card.id),
                     onTap: () => gameViewModel.selectCard(card),
                     child: AnimatedContainer(
                       duration: const Duration(milliseconds: 150),
