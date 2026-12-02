@@ -16,8 +16,10 @@ class HudSensoresOverlay extends StatefulWidget {
     required this.onCalibrar,
     required this.onLanzarCarta,
     required this.onUno,
+    this.onRobar,
     this.puedeLanzar = false,
     this.puedeCantarUno = false,
+    this.puedeRobar = true,
     this.esperandoReversa = false,
     this.onConfirmarReversa,
   });
@@ -25,12 +27,16 @@ class HudSensoresOverlay extends StatefulWidget {
   final VoidCallback onCalibrar;
   final VoidCallback onLanzarCarta;
   final VoidCallback onUno;
+  final VoidCallback? onRobar;
 
   /// Hay una carta seleccionada (si no, "Lanzar Carta" se ve desactivado).
   final bool puedeLanzar;
 
   /// Las cartas permiten cantar UNO (el botón se resalta).
   final bool puedeCantarUno;
+
+  /// Si el jugador local puede robar del mazo en su turno (RF-13).
+  final bool puedeRobar;
 
   /// RF-21: hay una Reversa esperando confirmación.
   final bool esperandoReversa;
@@ -110,7 +116,7 @@ class _HudSensoresOverlayState extends State<HudSensoresOverlay> with SingleTick
                 ),
               ),
 
-              // RF-24: alternativas táctiles a los gestos de lanzar y cantar UNO.
+              // RF-24: alternativas táctiles a los gestos de lanzar y cantar UNO (y robar RF-13).
               Align(
                 alignment: Alignment.bottomRight,
                 child: Column(
@@ -124,6 +130,16 @@ class _HudSensoresOverlayState extends State<HudSensoresOverlay> with SingleTick
                       colorTexto: Colors.yellow,
                       onPressed: widget.onUno,
                     ),
+                    if (widget.onRobar != null) ...<Widget>[
+                      const SizedBox(height: 8),
+                      _BotonHud(
+                        etiqueta: 'Robar',
+                        icono: Icons.add_card,
+                        color: const Color(0xFF2E7D32),
+                        colorTexto: Colors.white,
+                        onPressed: widget.puedeRobar ? widget.onRobar : null,
+                      ),
+                    ],
                     const SizedBox(height: 8),
                     _BotonHud(
                       etiqueta: 'Lanzar Carta',

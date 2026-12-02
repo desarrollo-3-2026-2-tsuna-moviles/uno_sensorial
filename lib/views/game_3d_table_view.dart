@@ -11,6 +11,7 @@ import '../viewmodels/lobby_viewmodel.dart';
 import '../viewmodels/sensor_viewmodel.dart';
 import 'vr/pseudo_view.dart';
 import 'widgets/animacion_confirmacion.dart';
+import 'widgets/end_game_dialog.dart';
 import 'widgets/game_hud_overlay.dart';
 import 'widgets/hud_sensores_overlay.dart';
 import 'widgets/vr_table_scene.dart';
@@ -65,6 +66,7 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
   vmath.Quaternion _handReference = vmath.Quaternion.identity();
   bool _mostrandoManoARivales = false;
   String _ultimaFirmaManoRevelada = '';
+  bool _endGameDialogShown = false;
 
   @override
   void initState() {
@@ -90,12 +92,14 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
 
     widget.sensorViewModel.addListener(_sincronizarManoRevelada);
     widget.game3DViewModel.addListener(_sincronizarManoRevelada);
+    widget.game3DViewModel.addListener(_checkEndGame);
   }
 
   @override
   void dispose() {
     widget.sensorViewModel.removeListener(_sincronizarManoRevelada);
     widget.game3DViewModel.removeListener(_sincronizarManoRevelada);
+    widget.game3DViewModel.removeListener(_checkEndGame);
     if (_mostrandoManoARivales) {
       widget.lobbyViewModel?.sendHandReveal(const <UnoCard>[]);
     }
@@ -182,6 +186,43 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
     final Game3DViewModel vm = widget.game3DViewModel;
     if (!identical(vm.selectedCard, card)) vm.selectCard(card);
     vm.playSelectedCard();
+  }
+
+  void _checkEndGame() {
+    final Game3DViewModel vm = widget.game3DViewModel;
+    if (!vm.isGameOver) {
+      _endGameDialogShown = false;
+      return;
+    }
+    final PlayerModel? winner = vm.winner;
+    if (winner == null || _endGameDialogShown) return;
+    _endGameDialogShown = true;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (BuildContext dialogContext) => EndGameDialog(
+          winner: winner,
+          players: vm.players,
+          localPlayerId: vm.localPlayerId,
+          onPlayAgain: () {
+            Navigator.of(dialogContext).pop();
+            _endGameDialogShown = false;
+            if (vm.isMultiplayer) {
+              widget.onExit();
+            } else {
+              vm.setupSoloGame(botCount: vm.botCount, difficulty: vm.difficulty);
+            }
+          },
+          onExit: () {
+            Navigator.of(dialogContext).pop();
+            widget.onExit();
+          },
+        ),
+      );
+    });
   }
 
   vmath.Quaternion _currentHandRotation() => _isHandSelected
@@ -272,7 +313,7 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
               children: <Widget>[
                 VrTableScene(
                   players: seated,
-                  currentTurnSeatIndex: widget.game3DViewModel.currentTurnIndex,
+                  currentTurnSeatIndex: widget.game3DViewModel.currentTurnSeatIndex,
                   topCard: widget.game3DViewModel.topCard,
                   rotationController: _rotationAnimationController,
                   yaw: look.yaw,
@@ -280,6 +321,7 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
                   handRotation: handQ,
                   isHandSelected: _isHandSelected,
                   onPlayCard: _jugarCarta,
+                  onDrawCard: widget.game3DViewModel.drawCard,
                   selectedCardId: widget.game3DViewModel.selectedCard?.id,
                   onSelectCard: widget.game3DViewModel.selectCard,
                   isClockwise: widget.game3DViewModel.isClockwise,
@@ -311,12 +353,26 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
                   onCalibrar: _calibrar,
                   onLanzarCarta: () => widget.game3DViewModel.playSelectedCard(),
                   onUno: () => widget.game3DViewModel.callUno(),
+                  onRobar: () => widget.game3DViewModel.drawCard(),
                   puedeLanzar: widget.game3DViewModel.selectedCard != null &&
-                      !widget.game3DViewModel.isAwaitingReverseConfirmation,
+                      widget.game3DViewModel.isLocalPlayerTurn &&
+                      !widget.game3DViewModel.isAwaitingReverseConfirmation &&
+                      !widget.game3DViewModel.isAwaitingColorSelection &&
+                      !widget.game3DViewModel.isGameOver,
                   puedeCantarUno: widget.game3DViewModel.canCallUno,
+                  puedeRobar: widget.game3DViewModel.isLocalPlayerTurn &&
+                      !widget.game3DViewModel.isAwaitingReverseConfirmation &&
+                      !widget.game3DViewModel.isAwaitingColorSelection &&
+                      !widget.game3DViewModel.isGameOver,
                   esperandoReversa: widget.game3DViewModel.isAwaitingReverseConfirmation,
                   onConfirmarReversa: () => widget.game3DViewModel.confirmReverse(),
                 ),
+
+                // RF-11: selector de color al jugar un Comodín o Comodín +4
+                if (widget.game3DViewModel.isAwaitingColorSelection)
+                  _WildColorPickerOverlay(
+                    onSelectColor: (UnoColor color) => widget.game3DViewModel.chooseWildColor(color),
+                  ),
               ],
             );
           },
@@ -358,6 +414,68 @@ class _ModeToggle extends StatelessWidget {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// RF-11: selector de color para Comodín y Comodín +4 (botones >= 48x48 dp).
+class _WildColorPickerOverlay extends StatelessWidget {
+  final void Function(UnoColor color) onSelectColor;
+
+  const _WildColorPickerOverlay({required this.onSelectColor});
+
+  @override
+  Widget build(BuildContext context) {
+    const List<({UnoColor color, String label, Color bg, Color fg})> options =
+        <({UnoColor color, String label, Color bg, Color fg})>[
+      (color: UnoColor.red, label: 'Rojo', bg: Color(0xFFD32F2F), fg: Colors.white),
+      (color: UnoColor.blue, label: 'Azul', bg: Color(0xFF0055B8), fg: Colors.white),
+      (color: UnoColor.green, label: 'Verde', bg: Color(0xFF2E7D32), fg: Colors.white),
+      (color: UnoColor.yellow, label: 'Amarillo', bg: Color(0xFFFBC02D), fg: Colors.black),
+    ];
+
+    return Container(
+      color: Colors.black54,
+      alignment: Alignment.center,
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 360),
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          color: const Color(0xFF16163A),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: Colors.amberAccent, width: 2),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            const Text(
+              'Elige el nuevo color',
+              style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w900),
+            ),
+            const SizedBox(height: 16),
+            Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              alignment: WrapAlignment.center,
+              children: <Widget>[
+                for (final opt in options)
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(minWidth: 120, minHeight: 48),
+                    child: ElevatedButton(
+                      onPressed: () => onSelectColor(opt.color),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: opt.bg,
+                        foregroundColor: opt.fg,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                      ),
+                      child: Text(opt.label, style: const TextStyle(fontWeight: FontWeight.w900)),
+                    ),
+                  ),
+              ],
+            ),
+          ],
         ),
       ),
     );

@@ -13,6 +13,7 @@ import 'package:uno_game/viewmodels/sensor_viewmodel.dart';
 import 'package:uno_game/views/game_3d_table_view.dart';
 import 'package:uno_game/views/widgets/animacion_confirmacion.dart';
 import 'package:uno_game/views/widgets/carta_uno_widget.dart';
+import 'package:uno_game/views/widgets/end_game_dialog.dart';
 import 'package:uno_game/views/widgets/hud_sensores_overlay.dart';
 import 'package:uno_game/views/widgets/mano_local_widget.dart';
 import 'package:uno_game/views/widgets/mano_remota_widget.dart';
@@ -25,18 +26,57 @@ void main() {
   group('Game3DViewModel: acciones del jugador local (RF-20 a RF-24)', () {
     late Game3DViewModel vm;
 
+    void setDeterministicHand() {
+      vm.debugSetState(
+        players: <PlayerModel>[
+          PlayerModel(
+            id: 'local_player',
+            name: 'Tú',
+            seatIndex: 0,
+            cards: <UnoCard>[
+              const UnoCard(id: 'c1', color: UnoColor.red, type: UnoType.number, number: 7),
+              const UnoCard(id: 'c2', color: UnoColor.yellow, type: UnoType.drawTwo),
+              const UnoCard(id: 'c3', color: UnoColor.green, type: UnoType.number, number: 3),
+              const UnoCard(id: 'c4', color: UnoColor.red, type: UnoType.reverse),
+            ],
+          ),
+          PlayerModel(
+            id: 'bot_1',
+            name: 'Bot 1',
+            seatIndex: 1,
+            isBot: true,
+            cards: <UnoCard>[
+              const UnoCard(id: 'b1', color: UnoColor.blue, type: UnoType.number, number: 5),
+            ],
+          ),
+        ],
+        topCard: const UnoCard(id: 'initial', color: UnoColor.red, type: UnoType.number, number: 7),
+      );
+    }
+
     setUp(() {
       vm = Game3DViewModel()..setupSoloGame(botCount: 2, difficulty: 'Normal');
     });
 
     tearDown(() => vm.dispose());
 
+    test('setupSoloGame reparte 7 cartas a cada jugador y voltea carta inicial (RF-09)', () {
+      expect(vm.localHand.length, 7);
+      expect(vm.players.length, 3);
+      for (final PlayerModel p in vm.players) {
+        expect(p.cardCount, 7);
+      }
+      expect(vm.topCard, isNotNull);
+    });
+
     test('lanzar sin carta seleccionada no hace nada', () {
+      setDeterministicHand();
       expect(vm.playSelectedCard(), isFalse);
       expect(vm.localHand.length, 4);
     });
 
     test('aplica la validación de RF-10', () {
+      setDeterministicHand();
       // La carta superior inicial es un 7 rojo.
       vm.selectCard(_carta(vm, 'c2')); // +2 amarillo: no coincide
       expect(vm.playSelectedCard(), isFalse);
@@ -48,6 +88,7 @@ void main() {
     });
 
     test('la Reversa espera confirmación y cambia el sentido (RF-21)', () {
+      setDeterministicHand();
       vm.selectCard(_carta(vm, 'c4'));
       expect(vm.playSelectedCard(), isTrue);
       expect(vm.isAwaitingReverseConfirmation, isTrue);
@@ -59,21 +100,44 @@ void main() {
     });
 
     test('cantar UNO solo cuando corresponde (RF-22)', () {
+      setDeterministicHand();
       expect(vm.callUno(), isFalse); // 4 cartas
 
       vm.selectCard(_carta(vm, 'c1'));
-      vm.playSelectedCard(); // 3 cartas
-      vm.selectCard(_carta(vm, 'c4'));
-      vm.playSelectedCard(); // 2 cartas, Reversa pendiente
-      expect(vm.canCallUno, isFalse);
+      vm.playSelectedCard(); // 3 cartas, ahora es turno del bot
+      vm.executeBotTurn(); // bot juega o roba y vuelve al jugador local
+      // Si el bot no pudo jugar y robó, el turno vuelve al local; aseguramos estado con 2 cartas en turno local:
+      vm.debugSetState(
+        players: <PlayerModel>[
+          PlayerModel(
+            id: 'local_player',
+            name: 'Tú',
+            seatIndex: 0,
+            cards: <UnoCard>[
+              const UnoCard(id: 'c4', color: UnoColor.red, type: UnoType.reverse),
+              const UnoCard(id: 'c3', color: UnoColor.red, type: UnoType.number, number: 3),
+            ],
+          ),
+          PlayerModel(
+            id: 'bot_1',
+            name: 'Bot 1',
+            seatIndex: 1,
+            isBot: true,
+            cards: <UnoCard>[const UnoCard(id: 'b1', color: UnoColor.blue, type: UnoType.number, number: 5)],
+          ),
+        ],
+        topCard: const UnoCard(id: 't0', color: UnoColor.red, type: UnoType.number, number: 7),
+      );
 
-      vm.confirmReverse();
-      expect(vm.canCallUno, isTrue);
+      vm.selectCard(_carta(vm, 'c4'));
+      vm.playSelectedCard(); // 1 carta, Reversa pendiente
+      expect(vm.isAwaitingReverseConfirmation, isTrue);
       expect(vm.callUno(), isTrue);
       expect(vm.unoCount, 1);
     });
 
     test('el gesto de lanzar funciona en la mesa nueva (RF-20)', () async {
+      setDeterministicHand();
       final StreamController<SensorSample> acc = StreamController<SensorSample>();
       final StreamController<SensorSample> gyro = StreamController<SensorSample>();
       final GestureViewModel gestos = GestureViewModel(
@@ -93,13 +157,10 @@ void main() {
     });
 
     test('setupSoloGame reinicia el estado de acciones locales', () {
+      setDeterministicHand();
       vm.selectCard(_carta(vm, 'c4'));
       vm.playSelectedCard();
       vm.confirmReverse();
-      vm.selectCard(_carta(vm, 'c1'));
-      vm.playSelectedCard();
-      vm.callUno();
-      vm.selectCard(_carta(vm, 'c3'));
 
       vm.setupSoloGame(botCount: 2, difficulty: 'Normal');
 
@@ -123,9 +184,9 @@ void main() {
       expect(vm.isMultiplayer, isTrue);
       expect(vm.players.map((PlayerModel p) => p.id), <String>['player_1', 'player_2', 'host_0']);
       expect(vm.players.map((PlayerModel p) => p.name), <String>['Carlos', 'Sofía', 'Laura']);
-      expect(vm.localHand.length, 4);
-      expect(vm.players[1].cardCount, 4);
-      expect(vm.players[2].cardCount, 4);
+      expect(vm.localHand.length, 7);
+      expect(vm.players[1].cardCount, 7);
+      expect(vm.players[2].cardCount, 7);
     });
   });
 
@@ -388,6 +449,191 @@ void main() {
       final CartaUnoWidget carta = tester.widget<CartaUnoWidget>(find.byType(CartaUnoWidget));
       expect(carta.isFaceUp, isTrue);
       expect(carta.card.id, 'r1');
+    });
+  });
+
+  group('Game3DTableView: RF-11, RF-13 y RF-14 en pantalla 5" horizontal (RNF-16)', () {
+    testWidgets('selector de color al jugar Comodín actualiza activeColor y cierra el overlay', (
+      WidgetTester tester,
+    ) async {
+      tester.view.physicalSize = const Size(640, 360);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final Game3DViewModel game3DVM = Game3DViewModel()..setupSoloGame(botCount: 1, difficulty: 'Normal');
+      final SensorViewModel sensorVM = SensorViewModel();
+      const UnoCard wild = UnoCard(id: 'w1', color: UnoColor.wild, type: UnoType.wild);
+      const UnoCard red5 = UnoCard(id: 'r5', color: UnoColor.red, type: UnoType.number, number: 5);
+      const UnoCard blue1 = UnoCard(id: 'b1', color: UnoColor.blue, type: UnoType.number, number: 1);
+
+      game3DVM.debugSetState(
+        players: <PlayerModel>[
+          PlayerModel(id: 'local_player', name: 'Tú', seatIndex: 0, cards: <UnoCard>[wild, red5]),
+          PlayerModel(id: 'bot_1', name: 'Bot 1', seatIndex: 1, isBot: true, cards: <UnoCard>[blue1]),
+        ],
+        topCard: red5,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Game3DTableView(
+            game3DViewModel: game3DVM,
+            sensorViewModel: sensorVM,
+            onExit: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+
+      game3DVM.selectCard(wild);
+      expect(game3DVM.playSelectedCard(), isTrue);
+      await tester.pump();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('Verde'), findsOneWidget);
+
+      await tester.tap(find.text('Verde'));
+      await tester.pump();
+
+      expect(game3DVM.activeColor, UnoColor.green);
+      expect(find.text('Verde'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      game3DVM.dispose();
+      sensorVM.dispose();
+    });
+
+    testWidgets('EndGameDialog aparece automáticamente al jugar la última carta', (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(640, 360);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final Game3DViewModel game3DVM = Game3DViewModel()..setupSoloGame(botCount: 1, difficulty: 'Normal');
+      final SensorViewModel sensorVM = SensorViewModel();
+      const UnoCard red7 = UnoCard(id: 'r7', color: UnoColor.red, type: UnoType.number, number: 7);
+      const UnoCard red5 = UnoCard(id: 'r5', color: UnoColor.red, type: UnoType.number, number: 5);
+      const UnoCard blue1 = UnoCard(id: 'b1', color: UnoColor.blue, type: UnoType.number, number: 1);
+
+      game3DVM.debugSetState(
+        players: <PlayerModel>[
+          PlayerModel(id: 'local_player', name: 'Tú', seatIndex: 0, cards: <UnoCard>[red7]),
+          PlayerModel(id: 'bot_1', name: 'Bot 1', seatIndex: 1, isBot: true, cards: <UnoCard>[blue1]),
+        ],
+        topCard: red5,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Game3DTableView(
+            game3DViewModel: game3DVM,
+            sensorViewModel: sensorVM,
+            onExit: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+
+      game3DVM.selectCard(red7);
+      expect(game3DVM.playSelectedCard(), isTrue);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(EndGameDialog), findsOneWidget);
+      expect(find.text('¡Ganaste!'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      game3DVM.dispose();
+      sensorVM.dispose();
+    });
+
+    testWidgets('¡Atrapar UNO! (+2) aparece sin solaparse con MODO VISTA y penaliza al rival', (
+      WidgetTester tester,
+    ) async {
+      tester.view.physicalSize = const Size(640, 360);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final Game3DViewModel game3DVM = Game3DViewModel()..setupSoloGame(botCount: 1, difficulty: 'Fácil');
+      final SensorViewModel sensorVM = SensorViewModel();
+      const UnoCard red7 = UnoCard(id: 'r7', color: UnoColor.red, type: UnoType.number, number: 7);
+      const UnoCard red5 = UnoCard(id: 'r5', color: UnoColor.red, type: UnoType.number, number: 5);
+      const UnoCard blue1 = UnoCard(id: 'b1', color: UnoColor.blue, type: UnoType.number, number: 1);
+      const UnoCard red2 = UnoCard(id: 'r2', color: UnoColor.red, type: UnoType.number, number: 2);
+
+      // Turno del bot con 2 cartas; juega sin cantar UNO si usamos debugSetState y dejamos que quede con 1 carta
+      game3DVM.debugSetState(
+        players: <PlayerModel>[
+          PlayerModel(id: 'local_player', name: 'Tú', seatIndex: 0, cards: <UnoCard>[red5, blue1]),
+          PlayerModel(id: 'bot_1', name: 'Bot 1', seatIndex: 1, isBot: true, cards: <UnoCard>[red7, red2]),
+        ],
+        topCard: red5,
+        currentTurnIndex: 1,
+      );
+      // En Fácil con Random por defecto puede o no cantar; forzamos escenario determinista con Random(0) en nuevo VM:
+      game3DVM.dispose();
+      final Game3DViewModel easyVM = Game3DViewModel(botTurnDelay: const Duration(days: 1))
+        ..setupSoloGame(botCount: 1, difficulty: 'Fácil', random: Random(1));
+      easyVM.debugSetState(
+        players: <PlayerModel>[
+          PlayerModel(id: 'local_player', name: 'Tú', seatIndex: 0, cards: <UnoCard>[red5, blue1]),
+          PlayerModel(id: 'bot_1', name: 'Bot 1', seatIndex: 1, isBot: true, cards: <UnoCard>[red7, red2]),
+        ],
+        topCard: red5,
+        currentTurnIndex: 1,
+      );
+      for (int attempt = 0; attempt < 10 && !easyVM.canCatchOpponentUno; attempt++) {
+        easyVM.debugSetState(
+          players: <PlayerModel>[
+            PlayerModel(id: 'local_player', name: 'Tú', seatIndex: 0, cards: <UnoCard>[red5, blue1]),
+            PlayerModel(id: 'bot_1', name: 'Bot 1', seatIndex: 1, isBot: true, cards: <UnoCard>[red7, red2]),
+          ],
+          topCard: red5,
+          currentTurnIndex: 1,
+        );
+        easyVM.executeBotTurn();
+      }
+      expect(easyVM.canCatchOpponentUno, isTrue);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Game3DTableView(
+            game3DViewModel: easyVM,
+            sensorViewModel: sensorVM,
+            onExit: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(tester.takeException(), isNull);
+      final Finder catchBtn = find.text('¡Atrapar UNO! (+2)');
+      final Finder modeToggle = find.text('MODO VISTA (el sensor gira la cabeza)');
+      expect(catchBtn, findsOneWidget);
+      expect(modeToggle, findsOneWidget);
+
+      final Rect catchRect = tester.getRect(catchBtn);
+      final Rect modeRect = tester.getRect(modeToggle);
+      expect(catchRect.overlaps(modeRect), isFalse);
+      expect(catchRect.bottom, lessThan(modeRect.top));
+
+      await tester.tap(catchBtn);
+      await tester.pump();
+      expect(easyVM.players[1].cardCount, 3);
+      expect(easyVM.canCatchOpponentUno, isFalse);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      easyVM.dispose();
+      sensorVM.dispose();
     });
   });
 }

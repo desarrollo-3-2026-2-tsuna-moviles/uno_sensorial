@@ -1,5 +1,6 @@
 import 'dart:math';
 import 'package:flutter/foundation.dart';
+import '../engine/uno_deck.dart';
 import '../models/card_model.dart';
 import '../models/player_model.dart';
 import 'acciones_juego_local.dart';
@@ -73,32 +74,11 @@ class GameViewModel extends ChangeNotifier implements AccionesJuegoLocal {
     return count == 1 || (count == 2 && isMyTurn);
   }
 
-  /// Genera una baraja estándar de UNO y la baraja.
+  /// Genera una baraja estándar de UNO de 108 cartas (RF-09) y la baraja.
   void _initializeDeck() {
-    _deck.clear();
-    int cardId = 0;
-
-    for (final UnoColor color in UnoColor.values) {
-      if (color == UnoColor.wild) continue;
-
-      // Cartas 0-9
-      for (int i = 0; i <= 9; i++) {
-        _deck.add(UnoCard(id: 'card_${cardId++}', color: color, type: UnoType.number, number: i));
-      }
-
-      // Cartas especiales (+2, Reversa, Salto)
-      _deck.add(UnoCard(id: 'card_${cardId++}', color: color, type: UnoType.drawTwo));
-      _deck.add(UnoCard(id: 'card_${cardId++}', color: color, type: UnoType.skip));
-      _deck.add(UnoCard(id: 'card_${cardId++}', color: color, type: UnoType.reverse));
-    }
-
-    // Comodines
-    for (int i = 0; i < 4; i++) {
-      _deck.add(UnoCard(id: 'card_${cardId++}', color: UnoColor.wild, type: UnoType.wild));
-      _deck.add(UnoCard(id: 'card_${cardId++}', color: UnoColor.wild, type: UnoType.wildDrawFour));
-    }
-
-    _deck.shuffle(_random);
+    _deck
+      ..clear()
+      ..addAll(UnoDeck.generate(deckCount: 1, random: _random));
 
     // Iniciar pila de descartes con una carta numérica
     final UnoCard initialCard = _deck.firstWhere((UnoCard c) => c.type == UnoType.number);
