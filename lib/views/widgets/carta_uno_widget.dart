@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../models/card_model.dart';
+import '../../models/skin_model.dart';
 
 /// Widget reutilizable CartaUnoWidget (RF-15, RF-16)
 class CartaUnoWidget extends StatelessWidget {
@@ -36,7 +37,7 @@ class CartaUnoWidget extends StatelessWidget {
           width: width,
           height: height,
           decoration: BoxDecoration(
-            color: isFaceUp ? card.displayColor : const Color(0xFFB71C1C),
+            color: isFaceUp ? card.displayColor : CatalogoSkins.reversoActual.color, // RF-06
             borderRadius: BorderRadius.circular(10),
             border: Border.all(
               color: isSelected ? Colors.amberAccent : Colors.white,

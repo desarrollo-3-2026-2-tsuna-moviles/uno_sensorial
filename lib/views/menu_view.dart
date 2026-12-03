@@ -111,7 +111,7 @@ class MenuPrincipalView extends StatelessWidget {
                                         maxLines: 1,
                                       ),
                                       Text(
-                                        user.method == 'google' ? 'Google' : 'Local',
+                                        user.method == 'firebase' ? 'Cuenta' : 'Local',
                                         style: const TextStyle(color: Color(0xFF7A7AAA), fontSize: 10),
                                         overflow: TextOverflow.ellipsis,
                                         maxLines: 1,
