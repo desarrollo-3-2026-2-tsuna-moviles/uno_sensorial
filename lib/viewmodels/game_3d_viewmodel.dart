@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:vector_math/vector_math_64.dart' as vmath;
+import '../engine/bot/uno_belief_tracker.dart';
+import '../engine/bot/uno_bot_ai.dart';
+import '../engine/bot/uno_bot_models.dart';
 import '../engine/uno_deck.dart';
 import '../engine/uno_rules_engine.dart';
 import '../models/card_model.dart';
@@ -19,12 +22,15 @@ import 'lobby_viewmodel.dart';
 class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
   final PhysicsEngineInterface physicsEngine = MockPhysicsService();
   final UnoRulesEngine _engine = UnoRulesEngine();
+  final UnoBotAI _botAI = UnoBotAI();
+  final UnoBeliefTracker _beliefTracker = UnoBeliefTracker();
 
   Timer? _physicsLoopTimer;
   Timer? _botTurnTimer;
   LobbyViewModel? _lobbyViewModel;
   StreamSubscription<GameActionMessage>? _gameActionsSub;
   StreamSubscription<GameStateSnapshot>? _gameStatesSub;
+  StreamSubscription<DisconnectionEvent>? _disconnectionsSub;
 
   /// Duración de espera antes de que un bot ejecute su jugada automática.
   Duration botTurnDelay;
@@ -62,6 +68,9 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
       _isMultiplayer && _lobbyViewModel != null && !_lobbyViewModel!.isHost;
   bool get _isAuthoritativeHost =>
       _isMultiplayer && _lobbyViewModel != null && _lobbyViewModel!.isHost;
+
+  bool _isPlayerBot(PlayerModel player) =>
+      player.isBot || (_lobbyViewModel?.isBotPlayer(player.id) ?? false);
 
   List<PlayerModel> get players => _engine.players;
   List<UnoCard> get discardPile => _engine.discardPile;
@@ -186,11 +195,21 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
     _statusMessage = result.message;
     if (result.success) {
       _selectedCard = null;
+      _beliefTracker.recordPlay(
+        playerId: _localPlayerId,
+        card: card,
+        chosenWildColor: result.awaitingColorSelection ? null : result.activeColor,
+      );
+      if (result.cardsDrawn > 0 && result.affectedPlayerId != null) {
+        _beliefTracker.recordPenaltyDraw(
+          playerId: result.affectedPlayerId!,
+          count: result.cardsDrawn,
+        );
+      }
       if (_isAuthoritativeHost) {
         _broadcastMultiplayerState();
-      } else {
-        _scheduleBotTurnIfNeeded();
       }
+      _scheduleBotTurnIfNeeded();
     }
     notifyListeners();
     return result.success;
@@ -211,14 +230,28 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
       return true;
     }
 
+    final String? wildActorId = _engine.pendingWildPlayerId;
+    final UnoCard? wildTop = _engine.topCard;
     final MoveResult result = _engine.chooseWildColor(color);
     _statusMessage = result.message;
     if (result.success) {
+      if (wildActorId != null && wildTop != null) {
+        _beliefTracker.recordPlay(
+          playerId: wildActorId,
+          card: wildTop,
+          chosenWildColor: color,
+        );
+      }
+      if (result.cardsDrawn > 0 && result.affectedPlayerId != null) {
+        _beliefTracker.recordPenaltyDraw(
+          playerId: result.affectedPlayerId!,
+          count: result.cardsDrawn,
+        );
+      }
       if (_isAuthoritativeHost) {
         _broadcastMultiplayerState();
-      } else {
-        _scheduleBotTurnIfNeeded();
       }
+      _scheduleBotTurnIfNeeded();
     }
     notifyListeners();
     return result.success;
@@ -232,9 +265,8 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
     _statusMessage = result.message;
     if (_isAuthoritativeHost) {
       _broadcastMultiplayerState();
-    } else {
-      _scheduleBotTurnIfNeeded();
     }
+    _scheduleBotTurnIfNeeded();
     notifyListeners();
     return true;
   }
@@ -254,15 +286,21 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
       return true;
     }
 
+    final UnoColor prevColor = _engine.activeColor;
+    final UnoCard? prevTop = _engine.topCard;
     final MoveResult result = _engine.drawCard(_localPlayerId);
     _statusMessage = result.message;
     if (result.success) {
       _selectedCard = null;
+      _beliefTracker.recordDraw(
+        playerId: _localPlayerId,
+        activeColor: prevColor,
+        topCard: prevTop,
+      );
       if (_isAuthoritativeHost) {
         _broadcastMultiplayerState();
-      } else {
-        _scheduleBotTurnIfNeeded();
       }
+      _scheduleBotTurnIfNeeded();
     }
     notifyListeners();
     return result.success;
@@ -316,6 +354,8 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
     _gameActionsSub = null;
     _gameStatesSub?.cancel();
     _gameStatesSub = null;
+    _disconnectionsSub?.cancel();
+    _disconnectionsSub = null;
     _selectedCard = null;
     _clientPendingWildCard = null;
     _remoteDeckCount = null;
@@ -363,6 +403,9 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
       requireReverseConfirmation: true,
       localPlayerId: _localPlayerId,
       onGameFinished: _handleGameFinished,
+    );
+    _beliefTracker.reset(
+      playerIds: tablePlayers.map((PlayerModel p) => p.id).toList(),
     );
 
     _statusMessage = 'Modo Solo ($botCount Bots - $_difficulty) · Tu turno';
@@ -440,10 +483,20 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
       );
     }
 
+    _beliefTracker.reset(
+      playerIds: seated.map((PlayerModel p) => p.id).toList(),
+    );
+
     if (lobbyViewModel != null) {
       if (lobbyViewModel.isHost) {
         _gameActionsSub = lobbyViewModel.gameActions.listen(_handleHostGameAction);
+        _disconnectionsSub = lobbyViewModel.disconnections.listen((DisconnectionEvent event) {
+          if (event.replacedByBot) {
+            _scheduleBotTurnIfNeeded();
+          }
+        });
         _broadcastMultiplayerState();
+        _scheduleBotTurnIfNeeded();
       } else {
         _gameStatesSub = lobbyViewModel.gameStates.listen(_applyRemoteGameState);
         final GameStateSnapshot? existing = lobbyViewModel.latestGameState;
@@ -528,16 +581,36 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
           chosenColor: chosenColor,
         );
         if (!res.success) return;
+        _beliefTracker.recordPlay(
+          playerId: action.playerId,
+          card: card,
+          chosenWildColor: res.awaitingColorSelection ? null : res.activeColor,
+        );
+        if (res.cardsDrawn > 0 && res.affectedPlayerId != null) {
+          _beliefTracker.recordPenaltyDraw(
+            playerId: res.affectedPlayerId!,
+            count: res.cardsDrawn,
+          );
+        }
         _statusMessage = res.message;
         _broadcastMultiplayerState();
+        _scheduleBotTurnIfNeeded();
         notifyListeners();
         break;
 
       case 'robar_carta':
+        final UnoColor prevColor = _engine.activeColor;
+        final UnoCard? prevTop = _engine.topCard;
         final MoveResult res = _engine.drawCard(action.playerId);
         if (!res.success) return;
+        _beliefTracker.recordDraw(
+          playerId: action.playerId,
+          activeColor: prevColor,
+          topCard: prevTop,
+        );
         _statusMessage = res.message;
         _broadcastMultiplayerState();
+        _scheduleBotTurnIfNeeded();
         notifyListeners();
         break;
 
@@ -552,6 +625,12 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
       case 'atrapar_uno':
         final MoveResult res = _engine.catchUnoFailure(action.playerId);
         if (!res.success) return;
+        if (res.cardsDrawn > 0 && res.affectedPlayerId != null) {
+          _beliefTracker.recordPenaltyDraw(
+            playerId: res.affectedPlayerId!,
+            count: res.cardsDrawn,
+          );
+        }
         _statusMessage = res.message;
         _broadcastMultiplayerState();
         notifyListeners();
@@ -677,94 +756,87 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
 
   /// Ejecuta el turno del bot actual si corresponde (público para pruebas deterministas).
   void executeBotTurn() {
-    if (_engine.isGameOver) return;
+    if (_isRemoteClient || _engine.isGameOver) return;
     final PlayerModel? current = _engine.currentPlayer;
-    if (current == null || !current.isBot) return;
+    if (current == null || !_isPlayerBot(current)) return;
 
-    // En dificultad Normal/Difícil, el bot puede atrapar si el humano olvidó cantar UNO.
-    if (_difficulty != 'Fácil' &&
-        _engine.unoVulnerablePlayerId != null &&
-        _engine.unoVulnerablePlayerId != current.id) {
+    final BotObservation obs = BotObservation.fromEngine(_engine, current.id);
+    final UnoBotDifficulty botDifficulty = _isMultiplayer
+        ? UnoBotDifficulty.normal
+        : UnoBotDifficulty.fromLabel(_difficulty);
+
+    final BotDecision decision = _botAI.chooseDecision(
+      obs,
+      difficulty: botDifficulty,
+      belief: _beliefTracker,
+      random: _random,
+    );
+
+    if (decision.shouldCatchUno) {
       final MoveResult catchRes = _engine.catchUnoFailure(current.id);
       if (catchRes.success) {
+        if (catchRes.cardsDrawn > 0 && catchRes.affectedPlayerId != null) {
+          _beliefTracker.recordPenaltyDraw(
+            playerId: catchRes.affectedPlayerId!,
+            count: catchRes.cardsDrawn,
+          );
+        }
         _statusMessage = catchRes.message;
       }
     }
 
-    final List<UnoCard> valid = _engine.getValidCards(current.id);
-    if (valid.isEmpty) {
+    if (decision.move.isDraw) {
+      final UnoColor prevColor = _engine.activeColor;
+      final UnoCard? prevTop = _engine.topCard;
       final MoveResult drawRes = _engine.drawCard(current.id);
+      if (drawRes.success) {
+        _beliefTracker.recordDraw(
+          playerId: current.id,
+          activeColor: prevColor,
+          topCard: prevTop,
+        );
+      }
       _statusMessage = drawRes.message;
-      _scheduleBotTurnIfNeeded();
-      notifyListeners();
-      return;
+    } else {
+      final UnoCard chosen = decision.move.card!;
+      if (decision.shouldCallUno) {
+        _engine.callUno(current.id);
+      }
+      final MoveResult playRes = _engine.playCard(
+        current.id,
+        chosen,
+        chosenColor: decision.move.chosenColor,
+      );
+      if (playRes.success) {
+        _beliefTracker.recordPlay(
+          playerId: current.id,
+          card: chosen,
+          chosenWildColor: decision.move.chosenColor,
+        );
+        if (playRes.cardsDrawn > 0 && playRes.affectedPlayerId != null) {
+          _beliefTracker.recordPenaltyDraw(
+            playerId: playRes.affectedPlayerId!,
+            count: playRes.cardsDrawn,
+          );
+        }
+      }
+      _statusMessage = playRes.message;
     }
 
-    final UnoCard chosen = _pickBotCard(valid);
-    final UnoColor? wildColor =
-        (chosen.type == UnoType.wild || chosen.type == UnoType.wildDrawFour)
-            ? _pickBestColorForBot(current)
-            : null;
-
-    // El bot canta UNO antes de bajar a 1 carta (salvo ocasionalmente en Fácil).
-    if (current.cards.length == 2 && (_difficulty != 'Fácil' || _random.nextBool())) {
-      _engine.callUno(current.id);
+    if (_isAuthoritativeHost) {
+      _broadcastMultiplayerState();
     }
-
-    final MoveResult playRes = _engine.playCard(
-      current.id,
-      chosen,
-      chosenColor: wildColor,
-    );
-    _statusMessage = playRes.message;
     _scheduleBotTurnIfNeeded();
     notifyListeners();
   }
 
-  UnoCard _pickBotCard(List<UnoCard> valid) {
-    if (_difficulty == 'Fácil') {
-      return valid[_random.nextInt(valid.length)];
-    }
-    // Normal / Difícil: prioriza cartas de color sobre comodines; en Difícil prioriza acción/+2/+4.
-    final List<UnoCard> nonWild =
-        valid.where((UnoCard c) => c.color != UnoColor.wild).toList();
-    if (nonWild.isNotEmpty) {
-      if (_difficulty == 'Difícil') {
-        final List<UnoCard> actions =
-            nonWild.where((UnoCard c) => c.type != UnoType.number).toList();
-        if (actions.isNotEmpty) return actions.first;
-      }
-      return nonWild.first;
-    }
-    return valid.first;
-  }
-
-  UnoColor _pickBestColorForBot(PlayerModel bot) {
-    final Map<UnoColor, int> counts = <UnoColor, int>{
-      for (final UnoColor c in UnoDeck.standardColors) c: 0,
-    };
-    for (final UnoCard card in bot.cards) {
-      if (counts.containsKey(card.color)) {
-        counts[card.color] = counts[card.color]! + 1;
-      }
-    }
-    UnoColor best = UnoColor.red;
-    int bestCount = -1;
-    counts.forEach((UnoColor color, int count) {
-      if (count > bestCount) {
-        best = color;
-        bestCount = count;
-      }
-    });
-    return best;
-  }
-
   void _scheduleBotTurnIfNeeded() {
     _botTurnTimer?.cancel();
-    if (_isMultiplayer || _engine.isGameOver) return;
+    if (_isRemoteClient || _engine.isGameOver) return;
+    if (_isMultiplayer && !_isAuthoritativeHost) return;
     if (_engine.awaitingReverseConfirmation || _engine.awaitingColorSelection) return;
     final PlayerModel? current = _engine.currentPlayer;
-    if (current == null || !current.isBot) return;
+    if (current == null || !_isPlayerBot(current)) return;
 
     _botTurnTimer = Timer(botTurnDelay, executeBotTurn);
   }
@@ -798,6 +870,9 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
       localPlayerId: _localPlayerId,
       onGameFinished: _handleGameFinished,
     );
+    _beliefTracker.reset(
+      playerIds: players.map((PlayerModel p) => p.id).toList(),
+    );
     notifyListeners();
   }
 
@@ -828,6 +903,7 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
     _botTurnTimer?.cancel();
     _gameActionsSub?.cancel();
     _gameStatesSub?.cancel();
+    _disconnectionsSub?.cancel();
     _physicsLoopTimer?.cancel();
     physicsEngine.dispose();
     super.dispose();
