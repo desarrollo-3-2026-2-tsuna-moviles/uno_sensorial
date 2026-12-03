@@ -1,9 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:uno_game/models/card_model.dart';
 import 'package:uno_game/services/lan_network_service.dart';
+import 'package:uno_game/viewmodels/game_3d_viewmodel.dart';
+import 'package:uno_game/viewmodels/lobby_viewmodel.dart';
 import 'package:vector_math/vector_math_64.dart' as vmath;
 
 /// Espera hasta que [condition] se cumpla (o falla tras [timeout]).
@@ -171,7 +174,13 @@ void main() {
     final LanNetworkService searcher = LanNetworkService();
 
     try {
-      expect(await searcher.startRoomDiscovery(discoveryPort: discoveryPort), isTrue);
+      expect(
+        await searcher.startRoomDiscovery(
+          discoveryPort: discoveryPort,
+          enableSubnetScan: false,
+        ),
+        isTrue,
+      );
       expect(searcher.isDiscovering, isTrue);
 
       expect(
@@ -195,6 +204,157 @@ void main() {
 
       searcher.stopRoomDiscovery();
       expect(searcher.isDiscovering, isFalse);
+    } finally {
+      await searcher.stopService();
+      await discoveryHost.stopService();
+    }
+  });
+
+  test('RF-26: DiscoveredRoom.fromJson descarta IP inválida ("Obteniendo IP...") y usa fallbackIp', () {
+    final DiscoveredRoom? room = DiscoveredRoom.fromJson(
+      const <String, dynamic>{
+        'type': 'uno_room_beacon',
+        'roomName': 'Sala Wi-Fi',
+        'hostName': 'Ana',
+        'hostIp': 'Obteniendo IP...',
+        'port': 4040,
+        'playerCount': 2,
+      },
+      fallbackIp: '192.168.1.42',
+    );
+    expect(room, isNotNull);
+    expect(room!.hostIp, '192.168.1.42');
+
+    expect(
+      DiscoveredRoom.fromJson(const <String, dynamic>{
+        'type': 'uno_room_beacon',
+        'hostIp': 'Obteniendo IP...',
+      }),
+      isNull,
+    );
+  });
+
+  test('RF-26: la sonda activa (uno_room_probe) recibe respuesta unicast inmediata del host', () async {
+    const int discoveryPort = 40420;
+    final LanNetworkService discoveryHost = LanNetworkService();
+    RawDatagramSocket? probeSocket;
+
+    try {
+      expect(
+        await discoveryHost.startHost(
+          playerName: 'HostSonda',
+          port: 40421,
+          roomName: 'Sala Sonda',
+          discoveryPort: discoveryPort,
+          enableDiscovery: true,
+          broadcastAddress: '127.0.0.1',
+        ),
+        isTrue,
+      );
+
+      probeSocket = await RawDatagramSocket.bind(InternetAddress.loopbackIPv4, 0);
+      DiscoveredRoom? receivedRoom;
+      probeSocket.listen((RawSocketEvent event) {
+        if (event != RawSocketEvent.read) return;
+        final Datagram? dg = probeSocket?.receive();
+        if (dg == null) return;
+        final Object? decoded = jsonDecode(utf8.decode(dg.data));
+        if (decoded is Map<String, dynamic>) {
+          receivedRoom = DiscoveredRoom.fromJson(decoded, fallbackIp: dg.address.address);
+        }
+      });
+
+      probeSocket.send(
+        utf8.encode(jsonEncode(const <String, dynamic>{'type': 'uno_room_probe'})),
+        InternetAddress.loopbackIPv4,
+        discoveryPort,
+      );
+
+      await waitFor(() => receivedRoom != null);
+      expect(receivedRoom!.roomName, 'Sala Sonda');
+      expect(receivedRoom!.port, 40421);
+    } finally {
+      probeSocket?.close();
+      await discoveryHost.stopService();
+    }
+  });
+
+  test('RF-26: respaldo HTTP /room-info descubre la sala antes de iniciar y deja de anunciarla al iniciar', () async {
+    final LanNetworkService discoveryHost = LanNetworkService();
+    final LanNetworkService searcher = LanNetworkService();
+
+    try {
+      expect(
+        await discoveryHost.startHost(
+          playerName: 'HostHTTP',
+          port: 40422,
+          roomName: 'Sala HTTP',
+          enableDiscovery: false,
+        ),
+        isTrue,
+      );
+
+      final DiscoveredRoom? room = await searcher.probeRoomAtIp('127.0.0.1', port: 40422);
+      expect(room, isNotNull);
+      expect(room!.roomName, 'Sala HTTP');
+      expect(room.hostName, 'HostHTTP');
+      expect(room.port, 40422);
+
+      discoveryHost.sendStartGame();
+      final DiscoveredRoom? startedRoom = await searcher.probeRoomAtIp('127.0.0.1', port: 40422);
+      expect(startedRoom, isNull);
+    } finally {
+      await searcher.stopService();
+      await discoveryHost.stopService();
+    }
+  });
+
+  test('RF-26: al salir de una partida y crear una nueva sala, vuelve a ser descubrible', () async {
+    const int discoveryPort = 40423;
+    final LanNetworkService discoveryHost = LanNetworkService();
+    final LanNetworkService searcher = LanNetworkService();
+
+    try {
+      // 1) Primera sala + partida iniciada + salida
+      expect(
+        await discoveryHost.startHost(
+          playerName: 'Host1',
+          port: 40424,
+          roomName: 'Sala 1',
+          discoveryPort: discoveryPort,
+          enableDiscovery: true,
+          broadcastAddress: '127.0.0.1',
+        ),
+        isTrue,
+      );
+      discoveryHost.sendStartGame();
+      await discoveryHost.stopService();
+
+      // 2) Nueva sala creada después de salir
+      expect(
+        await discoveryHost.startHost(
+          playerName: 'Host2',
+          port: 40424,
+          roomName: 'Sala 2',
+          discoveryPort: discoveryPort,
+          enableDiscovery: true,
+          broadcastAddress: '127.0.0.1',
+        ),
+        isTrue,
+      );
+
+      final DiscoveredRoom? httpRoom = await searcher.probeRoomAtIp('127.0.0.1', port: 40424);
+      expect(httpRoom, isNotNull);
+      expect(httpRoom!.roomName, 'Sala 2');
+
+      expect(
+        await searcher.startRoomDiscovery(
+          discoveryPort: discoveryPort,
+          enableSubnetScan: false,
+        ),
+        isTrue,
+      );
+      await waitFor(() => searcher.discoveredRooms.any((DiscoveredRoom r) => r.roomName == 'Sala 2'));
     } finally {
       await searcher.stopService();
       await discoveryHost.stopService();
@@ -530,5 +690,78 @@ void main() {
     p1.sendHandReveal(const <UnoCard>[]);
     await waitFor(() => !host.revealedHands.containsKey(p1.myPlayerId));
     expect(host.revealedHands.containsKey(p1.myPlayerId), isFalse);
+  });
+
+  test('Game3DViewModel multijugador sincroniza el descarte, manos y turnos entre host y cliente', () async {
+    final LanNetworkService p1 = await join('P1');
+    await waitFor(() => host.players.length == 2 && p1.players.length == 2);
+    host.sendStartGame();
+    await waitFor(() => p1.gameStarted);
+
+    final LobbyViewModel hostLobby = LobbyViewModel(netService: host);
+    final LobbyViewModel clientLobby = LobbyViewModel(netService: p1);
+    final Game3DViewModel hostVM = Game3DViewModel()
+      ..setupMultiplayerGame(
+        hostLobby.players,
+        localPlayerId: hostLobby.myPlayerId,
+        lobbyViewModel: hostLobby,
+        random: Random(1),
+      );
+    final Game3DViewModel clientVM = Game3DViewModel()
+      ..setupMultiplayerGame(
+        clientLobby.players,
+        localPlayerId: clientLobby.myPlayerId,
+        lobbyViewModel: clientLobby,
+      );
+
+    addTearDown(() {
+      hostVM.dispose();
+      clientVM.dispose();
+      hostLobby.dispose();
+      clientLobby.dispose();
+    });
+
+    await waitFor(() => clientVM.topCard?.id == hostVM.topCard?.id && clientVM.localHand.length == 7);
+    expect(hostVM.localHand.length, 7);
+    expect(clientVM.deckCount, hostVM.deckCount);
+
+    // El host juega una carta válida (o roba si no tiene) y el cliente debe ver el cambio en el descarte.
+    final List<UnoCard> hostPlayable = hostVM.localHand.where(hostVM.isValidPlay).toList();
+    if (hostPlayable.isNotEmpty) {
+      final UnoCard card = hostPlayable.first;
+      hostVM.selectCard(card);
+      expect(hostVM.playSelectedCard(), isTrue);
+      if (hostVM.isAwaitingColorSelection) {
+        expect(hostVM.chooseWildColor(UnoColor.blue), isTrue);
+      } else if (hostVM.isAwaitingReverseConfirmation) {
+        expect(hostVM.confirmReverse(), isTrue);
+      }
+      await waitFor(() => clientVM.topCard?.id == card.id);
+      expect(clientVM.topCard?.id, card.id);
+    } else {
+      expect(hostVM.drawCard(), isTrue);
+      await waitFor(() => clientVM.deckCount == hostVM.deckCount);
+    }
+    expect(clientVM.currentTurnSeatIndex, hostVM.currentTurnSeatIndex);
+
+    // Si es turno del cliente, el cliente juega o roba y el host debe recibir la actualización.
+    if (clientVM.isLocalPlayerTurn) {
+      final List<UnoCard> clientPlayable = clientVM.localHand.where(clientVM.isValidPlay).toList();
+      if (clientPlayable.isNotEmpty) {
+        final UnoCard card = clientPlayable.first;
+        clientVM.selectCard(card);
+        expect(clientVM.playSelectedCard(), isTrue);
+        if (clientVM.isAwaitingColorSelection) {
+          expect(clientVM.chooseWildColor(UnoColor.green), isTrue);
+        }
+        await waitFor(() => hostVM.topCard?.id == card.id);
+        expect(hostVM.topCard?.id, card.id);
+      } else {
+        final int prevDeck = hostVM.deckCount;
+        expect(clientVM.drawCard(), isTrue);
+        await waitFor(() => hostVM.deckCount == prevDeck - 1);
+      }
+      await waitFor(() => clientVM.currentTurnSeatIndex == hostVM.currentTurnSeatIndex);
+    }
   });
 }

@@ -635,5 +635,59 @@ void main() {
       easyVM.dispose();
       sensorVM.dispose();
     });
+
+    testWidgets('ManoLocalWidget permite seleccionar las 7 cartas del abanico sin fallos de hit-test', (
+      WidgetTester tester,
+    ) async {
+      tester.view.physicalSize = const Size(640, 360);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final List<UnoCard> sevenCards = <UnoCard>[
+        for (int i = 0; i < 7; i++)
+          UnoCard(
+            id: 'card_$i',
+            color: UnoColor.values[i % 4],
+            type: UnoType.number,
+            number: i,
+          ),
+      ];
+      String? selectedId;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.bottomCenter,
+              child: ManoLocalWidget(
+                cards: sevenCards,
+                rotacion: vmath.Quaternion.identity(),
+                selectedCardId: selectedId,
+                onSelectCard: (UnoCard c) => selectedId = c.id,
+                onPlayCard: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      for (int i = 0; i < sevenCards.length; i++) {
+        selectedId = null;
+        final Finder cardFinder = find.byWidgetPredicate(
+          (Widget w) => w is CartaUnoWidget && w.card.id == 'card_$i',
+        );
+        expect(cardFinder, findsOneWidget);
+        // Tocar la zona expuesta de la carta (izquierda en las primeras del abanico, derecha en las últimas)
+        final Rect rect = tester.getRect(cardFinder);
+        final double tapX = i < 6 ? rect.left + 12 : rect.center.dx;
+        await tester.tapAt(Offset(tapX, rect.top + 16));
+        await tester.pump();
+        expect(selectedId, 'card_$i', reason: 'Falló al seleccionar la carta $i en el abanico');
+      }
+    });
   });
 }

@@ -184,7 +184,7 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
   /// Juega la carta tocada dos veces (o la seleccionada).
   void _jugarCarta(UnoCard card) {
     final Game3DViewModel vm = widget.game3DViewModel;
-    if (!identical(vm.selectedCard, card)) vm.selectCard(card);
+    if (vm.selectedCard?.id != card.id) vm.selectCard(card);
     vm.playSelectedCard();
   }
 

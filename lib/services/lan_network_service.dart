@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:vector_math/vector_math_64.dart' as vmath;
 import '../models/card_model.dart';
 
@@ -108,10 +109,24 @@ class DiscoveredRoom {
     final Object? rawCount = json['playerCount'];
     final Object? rawIp = json['hostIp'];
 
-    final String ip = (rawIp is String && rawIp.split('.').length == 4)
-        ? rawIp
-        : (fallbackIp ?? '');
-    if (ip.isEmpty) return null;
+    final InternetAddress? parsedRaw =
+        rawIp is String ? InternetAddress.tryParse(rawIp.trim()) : null;
+    final InternetAddress? parsedFallback =
+        fallbackIp != null ? InternetAddress.tryParse(fallbackIp.trim()) : null;
+
+    final bool rawValid =
+        parsedRaw != null && parsedRaw.type == InternetAddressType.IPv4;
+    final bool fallbackValid =
+        parsedFallback != null && parsedFallback.type == InternetAddressType.IPv4;
+
+    final String ip;
+    if (rawValid && (!parsedRaw.isLoopback || !fallbackValid || parsedFallback.isLoopback)) {
+      ip = parsedRaw.address;
+    } else if (fallbackValid) {
+      ip = parsedFallback.address;
+    } else {
+      return null;
+    }
 
     return DiscoveredRoom(
       roomName: rawName is String && rawName.trim().isNotEmpty ? rawName.trim() : 'Sala UNO',
@@ -146,6 +161,10 @@ class GameStateSnapshot {
   final int direction;
   final String? winnerId;
   final int sequence;
+  final String? activeColor;
+  final int? deckCount;
+  final String? unoVulnerablePlayerId;
+  final String? statusMessage;
 
   const GameStateSnapshot({
     required this.hand,
@@ -155,6 +174,10 @@ class GameStateSnapshot {
     required this.direction,
     this.winnerId,
     this.sequence = 0,
+    this.activeColor,
+    this.deckCount,
+    this.unoVulnerablePlayerId,
+    this.statusMessage,
   });
 
   GameStateSnapshot copyWithHand(List<Map<String, dynamic>> newHand) {
@@ -166,6 +189,10 @@ class GameStateSnapshot {
       direction: direction,
       winnerId: winnerId,
       sequence: sequence,
+      activeColor: activeColor,
+      deckCount: deckCount,
+      unoVulnerablePlayerId: unoVulnerablePlayerId,
+      statusMessage: statusMessage,
     );
   }
 
@@ -178,6 +205,10 @@ class GameStateSnapshot {
         'direction': direction,
         'winnerId': winnerId,
         'sequence': sequence,
+        if (activeColor != null) 'activeColor': activeColor,
+        if (deckCount != null) 'deckCount': deckCount,
+        if (unoVulnerablePlayerId != null) 'unoVulnerablePlayerId': unoVulnerablePlayerId,
+        if (statusMessage != null) 'statusMessage': statusMessage,
       };
 
   static GameStateSnapshot? fromJson(Map<String, dynamic> json) {
@@ -214,6 +245,11 @@ class GameStateSnapshot {
       direction: rawDir,
       winnerId: json['winnerId'] is String ? json['winnerId'] as String : null,
       sequence: json['sequence'] is int ? json['sequence'] as int : 0,
+      activeColor: json['activeColor'] is String ? json['activeColor'] as String : null,
+      deckCount: json['deckCount'] is int ? json['deckCount'] as int : null,
+      unoVulnerablePlayerId:
+          json['unoVulnerablePlayerId'] is String ? json['unoVulnerablePlayerId'] as String : null,
+      statusMessage: json['statusMessage'] is String ? json['statusMessage'] as String : null,
     );
   }
 }
@@ -237,6 +273,7 @@ class LanNetworkService extends ChangeNotifier {
     'jugar_carta',
     'robar_carta',
     'cantar_uno',
+    'atrapar_uno',
     'salir',
   };
 
@@ -256,10 +293,15 @@ class LanNetworkService extends ChangeNotifier {
   int _hostPort = defaultPort;
   int _discoveryPort = defaultDiscoveryPort;
   String _broadcastAddress = '255.255.255.255';
+  List<InternetAddress> _broadcastTargets = <InternetAddress>[];
 
   RawDatagramSocket? _discoverySocket;
+  Timer? _discoveryPruneTimer;
+  int _discoveryScanToken = 0;
   bool _isDiscovering = false;
   final Map<String, DiscoveredRoom> _discoveredRooms = <String, DiscoveredRoom>{};
+
+  static const MethodChannel _wifiMulticastChannel = MethodChannel('uno_game/wifi_multicast');
 
   final StreamController<GameActionMessage> _gameActionController =
       StreamController<GameActionMessage>.broadcast();
@@ -404,10 +446,27 @@ class LanNetworkService extends ChangeNotifier {
         if (WebSocketTransformer.isUpgradeRequest(request)) {
           final WebSocket socket = await WebSocketTransformer.upgrade(request);
           _handleNewClientConnection(socket);
+        } else if (request.uri.path == '/room-info' && !_gameStarted) {
+          request.response.statusCode = HttpStatus.ok;
+          request.response.headers.contentType = ContentType.json;
+          request.response.add(_buildBeaconBytes());
+          await request.response.close();
+        } else {
+          request.response.statusCode = HttpStatus.notFound;
+          await request.response.close();
         }
       });
 
       if (enableDiscovery) {
+        await fetchLocalIp();
+        if (broadcastAddress == '255.255.255.255') {
+          _broadcastTargets = await _computeBroadcastTargets();
+        } else {
+          final InternetAddress? customTarget = InternetAddress.tryParse(broadcastAddress);
+          _broadcastTargets = customTarget != null
+              ? <InternetAddress>[customTarget]
+              : <InternetAddress>[InternetAddress('255.255.255.255')];
+        }
         await _startDiscoveryBeacon();
       }
 
@@ -422,10 +481,77 @@ class LanNetworkService extends ChangeNotifier {
     }
   }
 
+  static Future<List<InternetAddress>> _computeBroadcastTargets() async {
+    final Map<String, InternetAddress> targets = <String, InternetAddress>{
+      '255.255.255.255': InternetAddress('255.255.255.255'),
+    };
+    try {
+      final List<NetworkInterface> interfaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+        includeLinkLocal: false,
+      );
+      for (final NetworkInterface iface in interfaces) {
+        for (final InternetAddress addr in iface.addresses) {
+          if (addr.isLoopback) continue;
+          final List<String> parts = addr.address.split('.');
+          if (parts.length == 4) {
+            final String subnetBroadcast = '${parts[0]}.${parts[1]}.${parts[2]}.255';
+            final InternetAddress? parsed = InternetAddress.tryParse(subnetBroadcast);
+            if (parsed != null) targets[parsed.address] = parsed;
+          }
+        }
+      }
+    } catch (_) {}
+    return targets.values.toList();
+  }
+
+  Future<void> _setAndroidMulticastLock(bool acquire) async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _wifiMulticastChannel.invokeMethod<void>(acquire ? 'acquire' : 'release');
+    } catch (_) {}
+  }
+
+  List<int> _buildBeaconBytes() {
+    final String hostName = _players.isNotEmpty ? _players.first.name : 'Anfitrión';
+    final Map<String, dynamic> beacon = <String, dynamic>{
+      'type': 'uno_room_beacon',
+      'roomName': _roomName,
+      'hostName': hostName,
+      'hostIp': _localIp,
+      'port': _hostPort,
+      'playerCount': _players.length,
+    };
+    return utf8.encode(jsonEncode(beacon));
+  }
+
   Future<void> _startDiscoveryBeacon() async {
     try {
-      _beaconSocket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
-      _beaconSocket!.broadcastEnabled = true;
+      RawDatagramSocket socket;
+      try {
+        socket = await RawDatagramSocket.bind(
+          InternetAddress.anyIPv4,
+          _discoveryPort,
+          reuseAddress: false,
+        );
+      } catch (_) {
+        socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      }
+      _beaconSocket = socket;
+      socket.broadcastEnabled = true;
+      socket.listen((RawSocketEvent event) {
+        if (event != RawSocketEvent.read) return;
+        final Datagram? datagram = socket.receive();
+        if (datagram == null) return;
+        try {
+          final Object? decoded = jsonDecode(utf8.decode(datagram.data));
+          if (!_gameStarted &&
+              decoded is Map<String, dynamic> &&
+              decoded['type'] == 'uno_room_probe') {
+            socket.send(_buildBeaconBytes(), datagram.address, datagram.port);
+          }
+        } catch (_) {}
+      });
       _sendDiscoveryBeacon();
       _beaconTimer = Timer.periodic(discoveryBroadcastInterval, (_) => _sendDiscoveryBeacon());
     } catch (e) {
@@ -435,21 +561,17 @@ class LanNetworkService extends ChangeNotifier {
 
   void _sendDiscoveryBeacon() {
     final RawDatagramSocket? socket = _beaconSocket;
-    if (socket == null || !_isHost) return;
-    try {
-      final String hostName = _players.isNotEmpty ? _players.first.name : 'Anfitrión';
-      final Map<String, dynamic> beacon = <String, dynamic>{
-        'type': 'uno_room_beacon',
-        'roomName': _roomName,
-        'hostName': hostName,
-        'hostIp': _localIp,
-        'port': _hostPort,
-        'playerCount': _players.length,
-      };
-      final List<int> bytes = utf8.encode(jsonEncode(beacon));
-      socket.send(bytes, InternetAddress(_broadcastAddress), _discoveryPort);
-    } catch (e) {
-      debugPrint('Error enviando anuncio UDP: $e');
+    if (socket == null || !_isHost || _gameStarted) return;
+    final List<int> bytes = _buildBeaconBytes();
+    final List<InternetAddress> targets = _broadcastTargets.isNotEmpty
+        ? _broadcastTargets
+        : <InternetAddress>[InternetAddress(_broadcastAddress)];
+    for (final InternetAddress target in targets) {
+      try {
+        socket.send(bytes, target, _discoveryPort);
+      } catch (e) {
+        debugPrint('Error enviando anuncio UDP a ${target.address}: $e');
+      }
     }
   }
 
@@ -460,20 +582,35 @@ class LanNetworkService extends ChangeNotifier {
     _beaconSocket = null;
   }
 
-  /// RF-26: Escucha anuncios UDP en la red local para listar salas disponibles.
-  Future<bool> startRoomDiscovery({int discoveryPort = defaultDiscoveryPort}) async {
+  /// RF-26: Escucha anuncios UDP en la red local para listar salas disponibles,
+  /// y opcionalmente escanea la subred /24 por HTTP (`/room-info`) como respaldo.
+  Future<bool> startRoomDiscovery({
+    int discoveryPort = defaultDiscoveryPort,
+    int hostPort = defaultPort,
+    bool enableSubnetScan = true,
+  }) async {
     stopRoomDiscovery();
+    final int scanToken = ++_discoveryScanToken;
     try {
-      _discoverySocket = await RawDatagramSocket.bind(
-        InternetAddress.anyIPv4,
-        discoveryPort,
-        reuseAddress: true,
-      );
-      _discoverySocket!.broadcastEnabled = true;
+      await _setAndroidMulticastLock(true);
+      RawDatagramSocket socket;
+      try {
+        socket = await RawDatagramSocket.bind(
+          InternetAddress.anyIPv4,
+          discoveryPort,
+          reuseAddress: true,
+        );
+      } catch (_) {
+        // Si otro socket local (p. ej. host en el mismo dispositivo) ya usa discoveryPort,
+        // usamos un puerto efímero y recibimos la respuesta unicast de la sonda activa.
+        socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      }
+      _discoverySocket = socket;
+      socket.broadcastEnabled = true;
       _isDiscovering = true;
-      _discoverySocket!.listen((RawSocketEvent event) {
+      socket.listen((RawSocketEvent event) {
         if (event != RawSocketEvent.read) return;
-        final Datagram? datagram = _discoverySocket?.receive();
+        final Datagram? datagram = socket.receive();
         if (datagram == null) return;
         try {
           final Object? decoded = jsonDecode(utf8.decode(datagram.data));
@@ -488,19 +625,118 @@ class LanNetworkService extends ChangeNotifier {
           notifyListeners();
         } catch (_) {}
       });
+
+      // Sonda activa: pide respuesta inmediata a los hosts ya abiertos en la red.
+      final List<int> probeBytes = utf8.encode(jsonEncode(const <String, dynamic>{
+        'type': 'uno_room_probe',
+      }));
+      final List<InternetAddress> targets = await _computeBroadcastTargets();
+      targets.add(InternetAddress.loopbackIPv4);
+      for (final InternetAddress target in targets) {
+        try {
+          socket.send(probeBytes, target, discoveryPort);
+        } catch (_) {}
+      }
+
+      _discoveryPruneTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+        final int before = _discoveredRooms.length;
+        _pruneExpiredRooms();
+        if (_discoveredRooms.length != before) notifyListeners();
+      });
+
+      if (enableSubnetScan) {
+        unawaited(_scanLanSubnet(hostPort: hostPort, token: scanToken));
+      }
+
       notifyListeners();
       return true;
     } catch (e) {
       debugPrint('Error iniciando búsqueda UDP: $e');
+      await _setAndroidMulticastLock(false);
       _isDiscovering = false;
       notifyListeners();
       return false;
     }
   }
 
+  /// Consulta directamente `/room-info` en [ip] (respaldo cuando el router bloquea UDP broadcast).
+  Future<DiscoveredRoom?> probeRoomAtIp(
+    String ip, {
+    int port = defaultPort,
+    Duration timeout = const Duration(milliseconds: 450),
+  }) async {
+    final HttpClient client = HttpClient()..connectionTimeout = timeout;
+    try {
+      final HttpClientRequest req = await client.get(ip, port, '/room-info').timeout(timeout);
+      final HttpClientResponse res = await req.close().timeout(timeout);
+      if (res.statusCode != HttpStatus.ok) return null;
+      final String body = await utf8.decodeStream(res).timeout(timeout);
+      final Object? decoded = jsonDecode(body);
+      if (decoded is! Map<String, dynamic>) return null;
+      return DiscoveredRoom.fromJson(decoded, fallbackIp: ip);
+    } catch (_) {
+      return null;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<void> _scanLanSubnet({required int hostPort, required int token}) async {
+    try {
+      final List<NetworkInterface> interfaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+        includeLinkLocal: false,
+      );
+      final Set<String> ownIps = <String>{};
+      final Set<String> prefixes = <String>{};
+      for (final NetworkInterface iface in interfaces) {
+        for (final InternetAddress addr in iface.addresses) {
+          if (addr.isLoopback || !_isPrivateLanAddress(addr.address)) continue;
+          ownIps.add(addr.address);
+          final List<String> parts = addr.address.split('.');
+          if (parts.length == 4) {
+            prefixes.add('${parts[0]}.${parts[1]}.${parts[2]}');
+          }
+        }
+      }
+      if (prefixes.isEmpty) return;
+
+      final List<String> candidates = <String>[];
+      for (final String prefix in prefixes) {
+        for (int host = 1; host <= 254; host++) {
+          final String ip = '$prefix.$host';
+          if (!ownIps.contains(ip)) candidates.add(ip);
+        }
+      }
+
+      const int batchSize = 32;
+      for (int i = 0; i < candidates.length; i += batchSize) {
+        if (_disposed || !_isDiscovering || token != _discoveryScanToken) return;
+        final int end = (i + batchSize < candidates.length) ? i + batchSize : candidates.length;
+        final List<Future<DiscoveredRoom?>> batch = <Future<DiscoveredRoom?>>[
+          for (int j = i; j < end; j++) probeRoomAtIp(candidates[j], port: hostPort),
+        ];
+        final List<DiscoveredRoom?> results = await Future.wait(batch);
+        if (_disposed || !_isDiscovering || token != _discoveryScanToken) return;
+        bool added = false;
+        for (final DiscoveredRoom? room in results) {
+          if (room != null) {
+            _discoveredRooms[room.key] = room;
+            added = true;
+          }
+        }
+        if (added) notifyListeners();
+      }
+    } catch (_) {}
+  }
+
   void stopRoomDiscovery() {
+    _discoveryScanToken++;
+    _discoveryPruneTimer?.cancel();
+    _discoveryPruneTimer = null;
     _discoverySocket?.close();
     _discoverySocket = null;
+    _setAndroidMulticastLock(false);
     if (_isDiscovering) {
       _isDiscovering = false;
       notifyListeners();
@@ -1134,6 +1370,7 @@ class LanNetworkService extends ChangeNotifier {
     _players.clear();
     _playerOrientations.clear();
     _revealedHands.clear();
+    _discoveredRooms.clear();
     notifyListeners();
   }
 

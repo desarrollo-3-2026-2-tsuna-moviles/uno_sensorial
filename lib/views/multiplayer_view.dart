@@ -301,6 +301,7 @@ class _MultiplayerViewState extends State<MultiplayerView> {
 
                                   TextButton(
                                     onPressed: () {
+                                      widget.lobbyViewModel?.stopRoomDiscovery();
                                       setState(() {
                                         _mode = 'choose';
                                         _errorMessage = '';

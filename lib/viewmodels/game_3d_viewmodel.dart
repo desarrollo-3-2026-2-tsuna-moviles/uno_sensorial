@@ -7,19 +7,24 @@ import '../engine/uno_rules_engine.dart';
 import '../models/card_model.dart';
 import '../models/physics_body_model.dart';
 import '../models/player_model.dart';
+import '../services/lan_network_service.dart';
 import '../services/mock_physics_service.dart';
 import '../services/physics_engine_interface.dart';
 import 'acciones_juego_local.dart';
+import 'lobby_viewmodel.dart';
 
 /// ViewModel que unifica el escenario 3D para Solo Mode y Multijugador LAN,
 /// conectando el motor de reglas puro [UnoRulesEngine] (RF-09 a RF-14)
-/// con la interfaz abstracta del motor de físicas.
+/// con la interfaz abstracta del motor de físicas y [LobbyViewModel] (RF-29).
 class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
   final PhysicsEngineInterface physicsEngine = MockPhysicsService();
   final UnoRulesEngine _engine = UnoRulesEngine();
 
   Timer? _physicsLoopTimer;
   Timer? _botTurnTimer;
+  LobbyViewModel? _lobbyViewModel;
+  StreamSubscription<GameActionMessage>? _gameActionsSub;
+  StreamSubscription<GameStateSnapshot>? _gameStatesSub;
 
   /// Duración de espera antes de que un bot ejecute su jugada automática.
   Duration botTurnDelay;
@@ -35,6 +40,16 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
   UnoCard? _selectedCard;
   Random _random = Random();
 
+  // Estado de sincronización multijugador (RF-29)
+  int _stateSequence = 0;
+  int _lastAppliedSequence = -1;
+  UnoCard? _clientPendingWildCard;
+  int? _remoteDeckCount;
+  String? _remoteUnoVulnerablePlayerId;
+  PlayerModel? _remoteWinner;
+  GameResultRecord? _remoteGameResult;
+  bool _remoteFinishedNotified = false;
+
   Game3DViewModel({
     this.botTurnDelay = const Duration(milliseconds: 900),
     this.onGameFinished,
@@ -43,36 +58,46 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
     _startPhysicsLoop();
   }
 
+  bool get _isRemoteClient =>
+      _isMultiplayer && _lobbyViewModel != null && !_lobbyViewModel!.isHost;
+  bool get _isAuthoritativeHost =>
+      _isMultiplayer && _lobbyViewModel != null && _lobbyViewModel!.isHost;
+
   List<PlayerModel> get players => _engine.players;
   List<UnoCard> get discardPile => _engine.discardPile;
   UnoCard? get topCard => _engine.topCard;
   UnoColor get activeColor => _engine.activeColor;
-  int get deckCount => _engine.deckCount;
+  int get deckCount =>
+      _isRemoteClient ? (_remoteDeckCount ?? _engine.deckCount) : _engine.deckCount;
   int get deckCountMultiplier => _engine.deckCountMultiplier;
   int get currentTurnIndex => _engine.currentTurnIndex;
   int get currentTurnSeatIndex => _engine.currentPlayer?.seatIndex ?? 0;
   PlayerModel? get currentPlayer => _engine.currentPlayer;
   String get localPlayerId => _localPlayerId;
   bool get isLocalPlayerTurn =>
-      !_engine.isGameOver && _engine.currentPlayer?.id == _localPlayerId;
+      !isGameOver && _engine.currentPlayer?.id == _localPlayerId;
   String get statusMessage => _statusMessage;
   bool get isMultiplayer => _isMultiplayer;
   String get difficulty => _difficulty;
   int get botCount => _botCount;
 
-  bool get isGameOver => _engine.isGameOver;
-  PlayerModel? get winner => _engine.winner;
-  GameResultRecord? get lastGameResult => _engine.lastResult;
-  bool get isAwaitingColorSelection => _engine.awaitingColorSelection;
+  bool get isGameOver => _isRemoteClient ? _remoteWinner != null : _engine.isGameOver;
+  PlayerModel? get winner => _isRemoteClient ? _remoteWinner : _engine.winner;
+  GameResultRecord? get lastGameResult =>
+      _isRemoteClient ? _remoteGameResult : _engine.lastResult;
+  bool get isAwaitingColorSelection =>
+      _isRemoteClient ? _clientPendingWildCard != null : _engine.awaitingColorSelection;
 
   /// Indica si hay un rival vulnerable por no haber cantado "¡UNO!" (RF-13).
   bool get canCatchOpponentUno {
-    final String? vulnerableId = _engine.unoVulnerablePlayerId;
+    final String? vulnerableId =
+        _isRemoteClient ? _remoteUnoVulnerablePlayerId : _engine.unoVulnerablePlayerId;
     return !isGameOver && vulnerableId != null && vulnerableId != _localPlayerId;
   }
 
   String? get unoVulnerablePlayerName {
-    final String? vulnerableId = _engine.unoVulnerablePlayerId;
+    final String? vulnerableId =
+        _isRemoteClient ? _remoteUnoVulnerablePlayerId : _engine.unoVulnerablePlayerId;
     if (vulnerableId == null) return null;
     for (final PlayerModel p in _engine.players) {
       if (p.id == vulnerableId) return p.name;
@@ -108,8 +133,10 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
 
   /// Selecciona (o deselecciona) una carta de la mano local.
   void selectCard(UnoCard card) {
-    if (!localHand.contains(card)) return;
-    _selectedCard = identical(_selectedCard, card) ? null : card;
+    final int idx = localHand.indexWhere((UnoCard c) => c.id == card.id);
+    if (idx < 0) return;
+    final UnoCard actual = localHand[idx];
+    _selectedCard = _selectedCard?.id == actual.id ? null : actual;
     _statusMessage = _selectedCard == null
         ? 'Carta deseleccionada'
         : 'Seleccionada ${_selectedCard!.displayLabel}: lánzala con un gesto o con "Lanzar Carta"';
@@ -126,11 +153,44 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
       return false;
     }
 
+    if (_isRemoteClient) {
+      if (!isLocalPlayerTurn) {
+        _statusMessage = 'No es tu turno (turno de ${currentPlayer?.name ?? '...'})';
+        notifyListeners();
+        return false;
+      }
+      if (!isValidPlay(card)) {
+        _statusMessage = 'No puedes jugar ${card.displayLabel} sobre ${topCard?.displayLabel ?? ''}';
+        notifyListeners();
+        return false;
+      }
+      if ((card.type == UnoType.wild || card.type == UnoType.wildDrawFour) &&
+          localHand.length > 1) {
+        _clientPendingWildCard = card;
+        _selectedCard = null;
+        _statusMessage = 'Elige el nuevo color';
+        notifyListeners();
+        return true;
+      }
+      _lobbyViewModel!.sendGameAction(
+        'jugar_carta',
+        payload: <String, dynamic>{'cardId': card.id},
+      );
+      _selectedCard = null;
+      _statusMessage = 'Enviando jugada...';
+      notifyListeners();
+      return true;
+    }
+
     final MoveResult result = _engine.playCard(_localPlayerId, card);
     _statusMessage = result.message;
     if (result.success) {
       _selectedCard = null;
-      _scheduleBotTurnIfNeeded();
+      if (_isAuthoritativeHost) {
+        _broadcastMultiplayerState();
+      } else {
+        _scheduleBotTurnIfNeeded();
+      }
     }
     notifyListeners();
     return result.success;
@@ -138,10 +198,27 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
 
   /// RF-11: elige el color activo después de jugar un Comodín o Comodín +4.
   bool chooseWildColor(UnoColor color) {
+    if (_isRemoteClient) {
+      final UnoCard? pending = _clientPendingWildCard;
+      if (pending == null || color == UnoColor.wild) return false;
+      _clientPendingWildCard = null;
+      _lobbyViewModel!.sendGameAction(
+        'jugar_carta',
+        payload: <String, dynamic>{'cardId': pending.id, 'color': color.name},
+      );
+      _statusMessage = 'Enviando jugada...';
+      notifyListeners();
+      return true;
+    }
+
     final MoveResult result = _engine.chooseWildColor(color);
     _statusMessage = result.message;
     if (result.success) {
-      _scheduleBotTurnIfNeeded();
+      if (_isAuthoritativeHost) {
+        _broadcastMultiplayerState();
+      } else {
+        _scheduleBotTurnIfNeeded();
+      }
     }
     notifyListeners();
     return result.success;
@@ -153,18 +230,39 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
     final MoveResult result = _engine.confirmReverse();
     if (!result.success) return false;
     _statusMessage = result.message;
-    _scheduleBotTurnIfNeeded();
+    if (_isAuthoritativeHost) {
+      _broadcastMultiplayerState();
+    } else {
+      _scheduleBotTurnIfNeeded();
+    }
     notifyListeners();
     return true;
   }
 
   /// RF-13: roba una carta del mazo y pasa el turno.
   bool drawCard() {
+    if (_isRemoteClient) {
+      if (!isLocalPlayerTurn) {
+        _statusMessage = 'No es tu turno (turno de ${currentPlayer?.name ?? '...'})';
+        notifyListeners();
+        return false;
+      }
+      _lobbyViewModel!.sendGameAction('robar_carta');
+      _selectedCard = null;
+      _statusMessage = 'Robando carta...';
+      notifyListeners();
+      return true;
+    }
+
     final MoveResult result = _engine.drawCard(_localPlayerId);
     _statusMessage = result.message;
     if (result.success) {
       _selectedCard = null;
-      _scheduleBotTurnIfNeeded();
+      if (_isAuthoritativeHost) {
+        _broadcastMultiplayerState();
+      } else {
+        _scheduleBotTurnIfNeeded();
+      }
     }
     notifyListeners();
     return result.success;
@@ -173,23 +271,60 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
   /// RF-13 / RF-22: canta "¡UNO!" si las cartas lo permiten.
   @override
   bool callUno() {
+    if (_isRemoteClient) {
+      if (!canCallUno) {
+        _statusMessage = 'Solo puedes cantar UNO con 1 carta, o con 2 en tu turno';
+        notifyListeners();
+        return false;
+      }
+      _lobbyViewModel!.sendGameAction('cantar_uno');
+      _statusMessage = '¡UNO!';
+      notifyListeners();
+      return true;
+    }
+
     final MoveResult result = _engine.callUno(_localPlayerId);
     _statusMessage = result.message;
+    if (result.success && _isAuthoritativeHost) {
+      _broadcastMultiplayerState();
+    }
     notifyListeners();
     return result.success;
   }
 
   /// RF-13: atrapa a un rival que quedó con 1 carta sin cantar "¡UNO!" (+2 cartas).
   bool catchOpponentUno() {
+    if (_isRemoteClient) {
+      if (!canCatchOpponentUno) return false;
+      _lobbyViewModel!.sendGameAction('atrapar_uno');
+      notifyListeners();
+      return true;
+    }
+
     final MoveResult result = _engine.catchUnoFailure(_localPlayerId);
     _statusMessage = result.message;
+    if (result.success && _isAuthoritativeHost) {
+      _broadcastMultiplayerState();
+    }
     notifyListeners();
     return result.success;
   }
 
   void _resetLocalActionState() {
     _botTurnTimer?.cancel();
+    _gameActionsSub?.cancel();
+    _gameActionsSub = null;
+    _gameStatesSub?.cancel();
+    _gameStatesSub = null;
     _selectedCard = null;
+    _clientPendingWildCard = null;
+    _remoteDeckCount = null;
+    _remoteUnoVulnerablePlayerId = null;
+    _remoteWinner = null;
+    _remoteGameResult = null;
+    _remoteFinishedNotified = false;
+    _lastAppliedSequence = -1;
+    _stateSequence = 0;
   }
 
   /// RF-09: configura una partida en Modo Solo contra [botCount] bots con 7 cartas cada uno.
@@ -200,6 +335,7 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
     Random? random,
   }) {
     _resetLocalActionState();
+    _lobbyViewModel = null;
     _random = random ?? Random();
     _isMultiplayer = false;
     _botCount = botCount;
@@ -234,12 +370,15 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
   }
 
   /// Configura una partida multijugador LAN con los jugadores conectados.
+  /// Cuando se pasa [lobbyViewModel], activa la sincronización autoritativa (RF-29).
   void setupMultiplayerGame(
     List<PlayerModel> lanPlayers, {
     String? localPlayerId,
+    LobbyViewModel? lobbyViewModel,
     Random? random,
   }) {
     _resetLocalActionState();
+    _lobbyViewModel = lobbyViewModel;
     _random = random ?? Random();
     _isMultiplayer = true;
 
@@ -301,8 +440,239 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
       );
     }
 
+    if (lobbyViewModel != null) {
+      if (lobbyViewModel.isHost) {
+        _gameActionsSub = lobbyViewModel.gameActions.listen(_handleHostGameAction);
+        _broadcastMultiplayerState();
+      } else {
+        _gameStatesSub = lobbyViewModel.gameStates.listen(_applyRemoteGameState);
+        final GameStateSnapshot? existing = lobbyViewModel.latestGameState;
+        if (existing != null) {
+          _applyRemoteGameState(existing);
+        }
+      }
+    }
+
     _statusMessage = 'Modo Multijugador LAN (${seated.length} Jugadores)';
     notifyListeners();
+  }
+
+  void _broadcastMultiplayerState() {
+    final LobbyViewModel? lobby = _lobbyViewModel;
+    if (lobby == null || !lobby.isHost) return;
+
+    final UnoCard? top = _engine.topCard;
+    final Map<String, dynamic>? topJson = top?.toJson();
+    if (topJson != null && top!.color == UnoColor.wild) {
+      topJson['chosenColor'] = _engine.activeColor.name;
+    }
+
+    final Map<String, int> cardCounts = <String, int>{
+      for (final PlayerModel p in _engine.players) p.id: p.cardCount,
+    };
+    final Map<String, List<Map<String, dynamic>>> handsByPlayerId =
+        <String, List<Map<String, dynamic>>>{
+      for (final PlayerModel p in _engine.players)
+        p.id: p.cards.map((UnoCard c) => c.toJson()).toList(),
+    };
+
+    final GameStateSnapshot snapshot = GameStateSnapshot(
+      hand: const <Map<String, dynamic>>[],
+      cardCounts: cardCounts,
+      topCard: topJson,
+      currentTurnSeat: currentTurnSeatIndex,
+      direction: _engine.isClockwise ? 1 : -1,
+      winnerId: _engine.winner?.id,
+      sequence: ++_stateSequence,
+      activeColor: _engine.activeColor.name,
+      deckCount: _engine.deckCount,
+      unoVulnerablePlayerId: _engine.unoVulnerablePlayerId,
+      statusMessage: _statusMessage,
+    );
+
+    lobby.broadcastGameState(snapshot, handsByPlayerId: handsByPlayerId);
+  }
+
+  void _handleHostGameAction(GameActionMessage action) {
+    if (!_isAuthoritativeHost || _engine.isGameOver) return;
+    // Las acciones del host ya se aplican directamente desde playSelectedCard/drawCard/callUno.
+    if (action.playerId == _localPlayerId) return;
+
+    PlayerModel? actor;
+    for (final PlayerModel p in _engine.players) {
+      if (p.id == action.playerId) {
+        actor = p;
+        break;
+      }
+    }
+    if (actor == null) return;
+
+    switch (action.type) {
+      case 'jugar_carta':
+        final Object? rawCardId = action.payload['cardId'];
+        if (rawCardId is! String) return;
+        UnoCard? card;
+        for (final UnoCard c in actor.cards) {
+          if (c.id == rawCardId) {
+            card = c;
+            break;
+          }
+        }
+        if (card == null) return;
+        final UnoColor? chosenColor = _parseUnoColor(
+          action.payload['color'] ?? action.payload['chosenColor'],
+        );
+        final MoveResult res = _engine.playCard(
+          action.playerId,
+          card,
+          chosenColor: chosenColor,
+        );
+        if (!res.success) return;
+        _statusMessage = res.message;
+        _broadcastMultiplayerState();
+        notifyListeners();
+        break;
+
+      case 'robar_carta':
+        final MoveResult res = _engine.drawCard(action.playerId);
+        if (!res.success) return;
+        _statusMessage = res.message;
+        _broadcastMultiplayerState();
+        notifyListeners();
+        break;
+
+      case 'cantar_uno':
+        final MoveResult res = _engine.callUno(action.playerId);
+        if (!res.success) return;
+        _statusMessage = res.message;
+        _broadcastMultiplayerState();
+        notifyListeners();
+        break;
+
+      case 'atrapar_uno':
+        final MoveResult res = _engine.catchUnoFailure(action.playerId);
+        if (!res.success) return;
+        _statusMessage = res.message;
+        _broadcastMultiplayerState();
+        notifyListeners();
+        break;
+    }
+  }
+
+  void _applyRemoteGameState(GameStateSnapshot snapshot) {
+    if (snapshot.sequence < _lastAppliedSequence) return;
+    _lastAppliedSequence = snapshot.sequence;
+
+    final List<UnoCard> localCards = snapshot.hand.map(UnoCard.fromJson).toList();
+    final List<PlayerModel> updatedPlayers = <PlayerModel>[];
+    for (final PlayerModel p in _engine.players) {
+      final List<UnoCard> cards = p.id == _localPlayerId
+          ? localCards
+          : List<UnoCard>.generate(
+              snapshot.cardCounts[p.id] ?? p.cardCount,
+              (int i) => UnoCard(
+                id: 'remote_${p.id}_$i',
+                color: UnoColor.red,
+                type: UnoType.number,
+                number: 0,
+              ),
+            );
+      updatedPlayers.add(PlayerModel(
+        id: p.id,
+        name: p.name,
+        seatIndex: p.seatIndex,
+        cards: cards,
+        isReady: p.isReady,
+        rotation: p.rotation,
+        isBot: _lobbyViewModel?.isBotPlayer(p.id) ?? p.isBot,
+      ));
+    }
+
+    final Map<String, dynamic>? topJson = snapshot.topCard;
+    final UnoCard parsedTop = topJson != null
+        ? UnoCard.fromJson(topJson)
+        : (_engine.topCard ??
+            const UnoCard(id: 'initial', color: UnoColor.red, type: UnoType.number, number: 0));
+
+    final UnoColor parsedActiveColor =
+        _parseUnoColor(snapshot.activeColor ?? topJson?['chosenColor']) ??
+            (parsedTop.color == UnoColor.wild ? UnoColor.red : parsedTop.color);
+
+    int turnIdx = updatedPlayers.indexWhere(
+      (PlayerModel p) => p.seatIndex == snapshot.currentTurnSeat,
+    );
+    if (turnIdx < 0) turnIdx = 0;
+
+    _engine.debugSetState(
+      players: updatedPlayers,
+      topCard: parsedTop,
+      activeColor: parsedActiveColor,
+      currentTurnIndex: turnIdx,
+      isClockwise: snapshot.direction >= 0,
+      requireReverseConfirmation: false,
+      localPlayerId: _localPlayerId,
+    );
+
+    _remoteDeckCount = snapshot.deckCount;
+    _remoteUnoVulnerablePlayerId = snapshot.unoVulnerablePlayerId;
+    if (snapshot.statusMessage != null) {
+      _statusMessage = snapshot.statusMessage!;
+    }
+
+    if (_selectedCard != null && !localCards.any((UnoCard c) => c.id == _selectedCard!.id)) {
+      _selectedCard = null;
+    }
+    if (_clientPendingWildCard != null &&
+        !localCards.any((UnoCard c) => c.id == _clientPendingWildCard!.id)) {
+      _clientPendingWildCard = null;
+    }
+
+    if (snapshot.winnerId != null) {
+      PlayerModel? w;
+      for (final PlayerModel p in updatedPlayers) {
+        if (p.id == snapshot.winnerId) {
+          w = p;
+          break;
+        }
+      }
+      if (w != null) {
+        _remoteWinner = w;
+        final List<PlayerModel> sorted = List<PlayerModel>.of(updatedPlayers)
+          ..sort((PlayerModel a, PlayerModel b) => a.cardCount.compareTo(b.cardCount));
+        _remoteGameResult = GameResultRecord(
+          winnerId: w.id,
+          winnerName: w.name,
+          localPlayerId: _localPlayerId,
+          localPlayerWon: w.id == _localPlayerId,
+          playerCount: updatedPlayers.length,
+          turnsPlayed: snapshot.sequence,
+          playedAt: DateTime.now(),
+          standings: <PlayerStanding>[
+            for (int i = 0; i < sorted.length; i++)
+              PlayerStanding(
+                playerId: sorted[i].id,
+                playerName: sorted[i].name,
+                remainingCards: sorted[i].cardCount,
+                position: i + 1,
+              ),
+          ],
+        );
+        if (!_remoteFinishedNotified) {
+          _remoteFinishedNotified = true;
+          onGameFinished?.call(_remoteGameResult!);
+        }
+      }
+    }
+
+    notifyListeners();
+  }
+
+  static UnoColor? _parseUnoColor(Object? raw) {
+    if (raw is! String) return null;
+    for (final UnoColor c in UnoColor.values) {
+      if (c.name == raw && c != UnoColor.wild) return c;
+    }
+    return null;
   }
 
   /// Ejecuta el turno del bot actual si corresponde (público para pruebas deterministas).
@@ -456,6 +826,8 @@ class Game3DViewModel extends ChangeNotifier implements AccionesJuegoLocal {
   @override
   void dispose() {
     _botTurnTimer?.cancel();
+    _gameActionsSub?.cancel();
+    _gameStatesSub?.cancel();
     _physicsLoopTimer?.cancel();
     physicsEngine.dispose();
     super.dispose();
