@@ -103,11 +103,12 @@ class _ManoTransformadaState extends State<ManoTransformada> with SingleTickerPr
     // Cara visible si la normal de la mano no apunta hacia atrás.
     final bool caraVisible = _mostrada.rotated(vmath.Vector3(0, 0, 1)).z >= 0;
 
-    // RepaintBoundary: al moverse la mano no se repinta el resto de la mesa (RNF-01).
-    return RepaintBoundary(
-      child: Transform(
-        transform: matriz,
-        alignment: widget.alignment,
+    // RepaintBoundary dentro de Transform: aísla el repintado (RNF-01) sin
+    // recortar el hit-test a la caja previa a la transformación 3D.
+    return Transform(
+      transform: matriz,
+      alignment: widget.alignment,
+      child: RepaintBoundary(
         child: widget.builder(context, caraVisible),
       ),
     );

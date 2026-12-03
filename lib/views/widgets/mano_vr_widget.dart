@@ -62,6 +62,7 @@ class _ManoVrWidgetState extends State<ManoVrWidget> {
       ),
       child: Stack(
         alignment: Alignment.bottomCenter,
+        clipBehavior: Clip.none,
         children: <Widget>[
           for (int i = 0; i < count; i++) _card(widget.cards[i], (i - (count - 1) / 2) * step),
         ],
@@ -72,8 +73,8 @@ class _ManoVrWidgetState extends State<ManoVrWidget> {
   Widget _card(UnoCard card, double angle) {
     final String? selectedId = widget._isControlled ? widget.selectedCardId : _selectedCardId;
     final bool isSelected = selectedId == card.id;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
+    return Positioned(
+      bottom: 10,
       child: Transform.rotate(
         angle: angle,
         alignment: const Alignment(0, 2.4),

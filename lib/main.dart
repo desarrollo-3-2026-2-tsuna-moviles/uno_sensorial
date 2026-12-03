@@ -201,6 +201,7 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
       game3DVM.setupMultiplayerGame(
         _lobbyViewModel.players,
         localPlayerId: _lobbyViewModel.myPlayerId,
+        lobbyViewModel: _lobbyViewModel,
       );
     }
 
@@ -225,6 +226,12 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
       }
       _lobbyViewModel.stopMotionSync();
       game3DVM.dispose();
+      if (_lobbyViewModel.isConnected) {
+        _lobbyViewModel.disconnect();
+        if (mounted && _currentScreen == 'waiting') {
+          _navigateTo('multiplayer');
+        }
+      }
     });
   }
 
