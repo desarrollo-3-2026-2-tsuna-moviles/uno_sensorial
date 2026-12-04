@@ -1,12 +1,18 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'engine/uno_rules_engine.dart';
+import 'firebase_options.dart';
+import 'services/auth_service.dart';
+import 'services/local_storage_service.dart';
 import 'services/lan_network_service.dart';
 import 'services/stats_service.dart';
 import 'viewmodels/game_3d_viewmodel.dart';
 import 'viewmodels/lobby_viewmodel.dart';
 import 'viewmodels/sensor_viewmodel.dart';
+import 'viewmodels/settings_viewmodel.dart';
+import 'views/estadisticas_view.dart';
 import 'views/game_3d_table_view.dart';
 import 'views/login_view.dart';
 import 'views/menu_view.dart';
@@ -14,8 +20,18 @@ import 'views/multiplayer_view.dart';
 import 'views/settings_view.dart';
 import 'views/waiting_room_view.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // RF-01 a RF-04: Firebase Auth. Si falla, la app sigue funcionando en modo local.
+  try {
+    await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  } catch (e) {
+    debugPrint('Firebase no se pudo iniciar: $e');
+  }
+
+  // RF-05 a RF-08: almacenamiento local con Hive.
+  await LocalStorageService.inicializar();
 
   SystemChrome.setPreferredOrientations(<DeviceOrientation>[
     DeviceOrientation.portraitUp,
@@ -63,6 +79,8 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
 
   late final SensorViewModel _sensorViewModel;
   late final StatsService _statsService;
+  late final SettingsViewModel _ajustes; // RF-06 a RF-08
+  final AuthService _authService = AuthService(); // RF-01 a RF-04
 
   // RF-25 a RF-30: red local (un solo servicio para toda la app)
   late final LanNetworkService _netService;
@@ -76,7 +94,17 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
   void initState() {
     super.initState();
     _sensorViewModel = SensorViewModel();
-    _statsService = StatsService();
+    final LocalStorageService storage = LocalStorageService();
+    _statsService = StatsService(storage: storage);
+    _ajustes = SettingsViewModel(storage: storage);
+
+    // RF-04: si ya había una sesión iniciada, se entra directo al menú.
+    final AppUser? usuarioGuardado = _authService.usuarioActual();
+    if (usuarioGuardado != null) {
+      _currentUser = usuarioGuardado;
+      _currentScreen = 'menu';
+    }
+
     _netService = LanNetworkService();
     _lobbyViewModel = LobbyViewModel(netService: _netService);
     _disconnectionSub = _lobbyViewModel.disconnections.listen(_onDisconnection);
@@ -141,6 +169,7 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
     _disconnectionSub?.cancel();
     _sensorViewModel.dispose();
     _statsService.dispose();
+    _ajustes.dispose();
     _lobbyViewModel.dispose();
     _netService.dispose();
     super.dispose();
@@ -191,7 +220,7 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
       onGameFinished: (GameResultRecord result) {
         final AppUser? user = _currentUser;
         if (user != null) {
-          _statsService.recordGameResult(userId: user.name, result: result);
+          _statsService.recordGameResult(userId: user.idEstadisticas, result: result);
         }
       },
     );
@@ -215,6 +244,7 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
           sensorViewModel: _sensorViewModel,
           // RF-19: las manos rivales reflejan la orientación de cada teléfono.
           lobbyViewModel: _lobbyViewModel,
+          ajustes: _ajustes,
           onExit: () {
             Navigator.of(context).pop();
           },
@@ -247,7 +277,12 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
     });
   }
 
-  void _onLogout() {
+  /// RF-04: cerrar sesión (si tenía cuenta, también se cierra en Firebase).
+  Future<void> _onLogout() async {
+    if (_currentUser?.method == 'firebase') {
+      await _authService.cerrarSesion();
+    }
+    if (!mounted) return;
     setState(() {
       _currentUser = null;
       _currentScreen = 'login';
@@ -263,7 +298,7 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
       onGameFinished: (GameResultRecord result) {
         final AppUser? user = _currentUser;
         if (user != null) {
-          _statsService.recordGameResult(userId: user.name, result: result);
+          _statsService.recordGameResult(userId: user.idEstadisticas, result: result);
         }
       },
     );
@@ -278,6 +313,7 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
         builder: (_) => Game3DTableView(
           game3DViewModel: game3DVM,
           sensorViewModel: _sensorViewModel,
+          ajustes: _ajustes,
           onExit: () {
             Navigator.of(context).pop();
             game3DVM.dispose();
@@ -324,13 +360,15 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
       case 'settings':
         return SettingsView(
           user: _currentUser!,
+          ajustes: _ajustes,
           onBack: () => _navigateTo('menu'),
           onLogout: _onLogout,
         );
 
       case 'stats':
-        return _StatsView(
+        return EstadisticasView(
           userName: _currentUser!.name,
+          idEstadisticas: _currentUser!.idEstadisticas,
           statsService: _statsService,
           onBack: () => _navigateTo('menu'),
         );
@@ -344,73 +382,5 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
           onStats: () => _navigateTo('stats'),
         );
     }
-  }
-}
-
-class _StatsView extends StatelessWidget {
-  final String userName;
-  final StatsService statsService;
-  final VoidCallback onBack;
-
-  const _StatsView({
-    required this.userName,
-    required this.statsService,
-    required this.onBack,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: statsService,
-      builder: (BuildContext context, _) {
-        final PlayerStats stats = statsService.getStats(userName);
-        return Scaffold(
-          appBar: AppBar(
-            leading: IconButton(
-              icon: const Icon(Icons.arrow_back_ios_new),
-              onPressed: onBack,
-            ),
-            title: Text('Estadísticas · $userName'),
-          ),
-          body: ListView(
-            padding: const EdgeInsets.all(20),
-            children: <Widget>[
-              _StatTile(label: 'Partidas jugadas', value: '${stats.gamesPlayed}'),
-              _StatTile(label: 'Victorias', value: '${stats.wins}'),
-              _StatTile(label: 'Derrotas', value: '${stats.losses}'),
-              _StatTile(label: 'Racha actual', value: '${stats.currentStreak}'),
-              _StatTile(label: 'Mejor racha', value: '${stats.bestStreak}'),
-            ],
-          ),
-        );
-      },
-    );
-  }
-}
-
-class _StatTile extends StatelessWidget {
-  final String label;
-  final String value;
-
-  const _StatTile({required this.label, required this.value});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      decoration: BoxDecoration(
-        color: const Color(0xFF16163A),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Colors.white12),
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: <Widget>[
-          Text(label, style: const TextStyle(color: Color(0xFFF0F0F0), fontWeight: FontWeight.bold, fontSize: 15)),
-          Text(value, style: const TextStyle(color: Color(0xFFFFD60A), fontWeight: FontWeight.w900, fontSize: 18)),
-        ],
-      ),
-    );
   }
 }
