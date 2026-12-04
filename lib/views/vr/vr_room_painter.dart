@@ -1,6 +1,7 @@
 import 'dart:math';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import '../../models/skin_model.dart';
 import '../widgets/table_geometry.dart';
 import 'pseudo_view.dart';
 
@@ -169,11 +170,11 @@ class VrRoomPainter extends CustomPainter {
         paint.shader = ui.Gradient.radial(
           Offset(c.x, c.y),
           max(size.width, size.height) * 0.55,
-          const <Color>[Color(0xFF2E8B3A), Color(0xFF1B5E20), Color(0xFF0B300E)],
+          CatalogoSkins.tapeteActual.colores, // RF-06: tapete elegido
           const <double>[0.0, 0.6, 1.0],
         );
       } else {
-        paint.color = const Color(0xFF1B5E20);
+        paint.color = CatalogoSkins.tapeteActual.colores[1];
       }
       canvas.drawPath(felt, paint);
     }
