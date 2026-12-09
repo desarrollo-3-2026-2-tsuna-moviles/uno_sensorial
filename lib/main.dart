@@ -23,15 +23,21 @@ import 'views/waiting_room_view.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // RF-01 a RF-04: Firebase Auth. Si falla, la app sigue funcionando en modo local.
-  try {
-    await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
-  } catch (e) {
-    debugPrint('Firebase no se pudo iniciar: $e');
+  // RF-01 a RF-04: Firebase Auth (solo en Android e iOS). Si falla, la app sigue funcionando en modo local.
+  if (AuthService.esPlataformaSoportada) {
+    try {
+      await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+    } catch (e) {
+      debugPrint('Firebase no se pudo iniciar: $e');
+    }
   }
 
   // RF-05 a RF-08: almacenamiento local con Hive.
-  await LocalStorageService.inicializar();
+  try {
+    await LocalStorageService.inicializar();
+  } catch (e) {
+    debugPrint('Hive no se pudo iniciar: $e');
+  }
 
   SystemChrome.setPreferredOrientations(<DeviceOrientation>[
     DeviceOrientation.portraitUp,
@@ -103,6 +109,7 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
     if (usuarioGuardado != null) {
       _currentUser = usuarioGuardado;
       _currentScreen = 'menu';
+      _ajustes.cambiarUsuario(usuarioGuardado.idEstadisticas);
     }
 
     _netService = LanNetworkService();
@@ -210,6 +217,37 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
     });
   }
 
+  /// Crear sala en el servidor relay online (uno.tsuna2001.win).
+  Future<void> _crearSalaOnline() async {
+    final String? code = await _lobbyViewModel.startOnlineHost(_currentUser!.name);
+    if (!mounted) return;
+    if (code == null) {
+      _mostrarMensaje('No se pudo conectar al servidor online.');
+      return;
+    }
+    setState(() {
+      _activeRoomCode = code;
+      _isRoomHost = true;
+      _currentScreen = 'waiting';
+    });
+  }
+
+  /// Unirse a una sala en el servidor relay online usando su código.
+  Future<void> _unirseASalaOnline(String code) async {
+    final String normalized = code.trim().toUpperCase();
+    final bool ok = await _lobbyViewModel.connectToOnlineRoom(normalized, _currentUser!.name);
+    if (!mounted) return;
+    if (!ok) {
+      _mostrarMensaje('No se pudo unir a la sala $normalized');
+      return;
+    }
+    setState(() {
+      _activeRoomCode = normalized;
+      _isRoomHost = false;
+      _currentScreen = 'waiting';
+    });
+  }
+
   /// Inicia la partida en red y empieza a sincronizar los sensores a 20 Hz (RF-29/RF-30).
   void _startMultiplayerGame() {
     if (_isRoomHost) {
@@ -271,17 +309,19 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
   }
 
   void _onLogin(AppUser user) {
+    _ajustes.cambiarUsuario(user.idEstadisticas);
     setState(() {
       _currentUser = user;
       _currentScreen = 'menu';
     });
   }
 
-  /// RF-04: cerrar sesión (si tenía cuenta, también se cierra en Firebase).
+  /// RF-04: cerrar sesión (si tenía cuenta, también se cierra en Firebase/Google).
   Future<void> _onLogout() async {
-    if (_currentUser?.method == 'firebase') {
+    if (_currentUser?.tieneCuenta ?? false) {
       await _authService.cerrarSesion();
     }
+    _ajustes.cambiarUsuario('default');
     if (!mounted) return;
     setState(() {
       _currentUser = null;
@@ -344,6 +384,8 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
           lobbyViewModel: _lobbyViewModel,
           onCreateRoom: (String code) => _crearSala(),
           onJoinRoom: (String ip) => _unirseASala(ip),
+          onCreateOnlineRoom: _crearSalaOnline,
+          onJoinOnlineRoom: _unirseASalaOnline,
           onBack: () => _navigateTo('menu'),
         );
 

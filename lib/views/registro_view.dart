@@ -36,6 +36,7 @@ class _RegistroViewState extends State<RegistroView> {
   }
 
   Future<void> _registrar() async {
+    if (_viewModel.cargando) return;
     setState(() {
       _errorNombre = _viewModel.validarNombre(_nombreController.text);
       _errorCorreo = _viewModel.validarCorreo(_correoController.text);
@@ -43,6 +44,7 @@ class _RegistroViewState extends State<RegistroView> {
       _errorConfirmacion = _viewModel.validarConfirmacion(_claveController.text, _confirmacionController.text);
     });
     if (_errorNombre != null || _errorCorreo != null || _errorClave != null || _errorConfirmacion != null) {
+      _viewModel.limpiarError();
       return;
     }
 
@@ -61,7 +63,9 @@ class _RegistroViewState extends State<RegistroView> {
     return ListenableBuilder(
       listenable: _viewModel,
       builder: (BuildContext context, _) {
-        return AuthLayout(
+        return PopScope(
+          canPop: !_viewModel.cargando,
+          child: AuthLayout(
           subtitulo: 'Crea tu cuenta de jugador',
           children: <Widget>[
             if (_viewModel.mensajeError.isNotEmpty) CajaError(mensaje: _viewModel.mensajeError),
@@ -113,6 +117,7 @@ class _RegistroViewState extends State<RegistroView> {
               child: const Text('← Ya tengo cuenta', style: TextStyle(color: Color(0xFF7A7AAA))),
             ),
           ],
+          ),
         );
       },
     );

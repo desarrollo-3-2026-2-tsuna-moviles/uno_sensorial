@@ -18,6 +18,10 @@ class LobbyViewModel extends ChangeNotifier {
   String get localIp => netService.localIp;
   bool get isHost => netService.isHost;
   bool get isConnected => netService.isConnected;
+  bool get isOnlineMode => netService.isOnlineMode;
+  String? get onlineRoomCode => netService.onlineRoomCode;
+  List<DiscoveredRoom> get onlineRooms => netService.onlineRooms;
+  bool get isFetchingOnlineRooms => netService.isFetchingOnlineRooms;
   String get myPlayerId => netService.myPlayerId;
   int get mySeatIndex => netService.mySeatIndex;
   bool get gameStarted => netService.gameStarted;
@@ -96,6 +100,44 @@ class LobbyViewModel extends ChangeNotifier {
     _isLoading = false;
     notifyListeners();
     return success;
+  }
+
+  Future<String?> startOnlineHost(
+    String playerName, {
+    String? serverUrl,
+  }) async {
+    _isLoading = true;
+    notifyListeners();
+    final String? code = await netService.startOnlineHost(
+      playerName: playerName,
+      serverUrl: serverUrl ?? LanNetworkService.defaultOnlineServerUrl,
+    );
+    _isLoading = false;
+    notifyListeners();
+    return code;
+  }
+
+  Future<bool> connectToOnlineRoom(
+    String roomCode,
+    String playerName, {
+    String? serverUrl,
+  }) async {
+    _isLoading = true;
+    notifyListeners();
+    final bool success = await netService.connectToOnlineRoom(
+      roomCode,
+      playerName: playerName,
+      serverUrl: serverUrl ?? LanNetworkService.defaultOnlineServerUrl,
+    );
+    _isLoading = false;
+    notifyListeners();
+    return success;
+  }
+
+  Future<List<DiscoveredRoom>> fetchOnlineRooms({String? serverUrl}) {
+    return netService.fetchOnlineRooms(
+      serverUrl: serverUrl ?? LanNetworkService.defaultOnlineServerUrl,
+    );
   }
 
   /// Solo el host: inicia la partida para todos

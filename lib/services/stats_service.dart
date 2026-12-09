@@ -34,11 +34,11 @@ class PlayerStats {
   /// Crea las estadísticas a partir del mapa guardado en Hive.
   factory PlayerStats.fromMap(Map<String, dynamic> map) {
     return PlayerStats(
-      gamesPlayed: (map['gamesPlayed'] ?? 0) as int,
-      wins: (map['wins'] ?? 0) as int,
-      losses: (map['losses'] ?? 0) as int,
-      currentStreak: (map['currentStreak'] ?? 0) as int,
-      bestStreak: (map['bestStreak'] ?? 0) as int,
+      gamesPlayed: (map['gamesPlayed'] as num?)?.toInt() ?? 0,
+      wins: (map['wins'] as num?)?.toInt() ?? 0,
+      losses: (map['losses'] as num?)?.toInt() ?? 0,
+      currentStreak: (map['currentStreak'] as num?)?.toInt() ?? 0,
+      bestStreak: (map['bestStreak'] as num?)?.toInt() ?? 0,
     );
   }
 

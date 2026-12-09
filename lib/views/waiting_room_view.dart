@@ -90,6 +90,7 @@ class _WaitingRoomViewState extends State<WaitingRoomView> {
     }
 
     final bool canStart = widget.isHost && widget.lobbyViewModel.allPlayersReady;
+    final bool isOnline = widget.lobbyViewModel.isOnlineMode;
 
     return Scaffold(
       body: Container(
@@ -172,9 +173,9 @@ class _WaitingRoomViewState extends State<WaitingRoomView> {
                                 ),
                                 child: Column(
                                   children: <Widget>[
-                                    const Text(
-                                      'IP DE LA SALA',
-                                      style: TextStyle(
+                                    Text(
+                                      isOnline ? 'CÓDIGO DE LA SALA' : 'IP DE LA SALA',
+                                      style: const TextStyle(
                                         color: Color(0xFF7A7AAA),
                                         fontSize: 11,
                                         fontWeight: FontWeight.bold,
@@ -219,9 +220,11 @@ class _WaitingRoomViewState extends State<WaitingRoomView> {
                                       ],
                                     ),
                                     const SizedBox(height: 8),
-                                    const Text(
-                                      'Comparte esta IP con tus amigos (misma red Wi-Fi)',
-                                      style: TextStyle(color: Color(0xFF7A7AAA), fontSize: 12),
+                                    Text(
+                                      isOnline
+                                          ? 'Comparte este código con tus amigos (cualquier red)'
+                                          : 'Comparte esta IP con tus amigos (misma red Wi-Fi)',
+                                      style: const TextStyle(color: Color(0xFF7A7AAA), fontSize: 12),
                                       textAlign: TextAlign.center,
                                     ),
                                   ],

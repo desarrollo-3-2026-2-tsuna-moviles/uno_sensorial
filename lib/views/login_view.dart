@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../models/app_user.dart';
+import '../services/auth_service.dart';
 import '../viewmodels/auth_viewmodel.dart';
 import 'recuperar_password_view.dart';
 import 'registro_view.dart';
@@ -25,7 +26,7 @@ class _LoginViewState extends State<LoginView> {
   final TextEditingController _claveController = TextEditingController();
   final TextEditingController _nombreLocalController = TextEditingController();
 
-  String _modo = 'cuenta'; // 'cuenta' o 'local'
+  late String _modo = AuthService.esPlataformaSoportada ? 'cuenta' : 'local'; // 'cuenta' o 'local'
   bool _ocultarClave = true;
   String? _errorCorreo;
   String? _errorClave;
@@ -41,13 +42,29 @@ class _LoginViewState extends State<LoginView> {
   }
 
   Future<void> _iniciarSesion() async {
+    if (_viewModel.cargando) return;
     setState(() {
       _errorCorreo = _viewModel.validarCorreo(_correoController.text);
       _errorClave = _viewModel.validarClave(_claveController.text);
     });
-    if (_errorCorreo != null || _errorClave != null) return;
+    if (_errorCorreo != null || _errorClave != null) {
+      _viewModel.limpiarError();
+      return;
+    }
 
     final AppUser? usuario = await _viewModel.iniciarSesion(_correoController.text, _claveController.text);
+    if (usuario != null && mounted) {
+      widget.onLogin(usuario);
+    }
+  }
+
+  Future<void> _iniciarSesionConGoogle() async {
+    if (_viewModel.cargando) return;
+    setState(() {
+      _errorCorreo = null;
+      _errorClave = null;
+    });
+    final AppUser? usuario = await _viewModel.iniciarSesionConGoogle();
     if (usuario != null && mounted) {
       widget.onLogin(usuario);
     }
@@ -97,6 +114,32 @@ class _LoginViewState extends State<LoginView> {
   List<Widget> _construirModoCuenta() {
     return <Widget>[
       if (_viewModel.mensajeError.isNotEmpty) CajaError(mensaje: _viewModel.mensajeError),
+      ElevatedButton.icon(
+        onPressed: _viewModel.cargando ? null : _iniciarSesionConGoogle,
+        icon: const Icon(Icons.g_mobiledata, size: 28, color: Color(0xFF4285F4)),
+        label: const Text('Continuar con Google', overflow: TextOverflow.ellipsis),
+        style: ElevatedButton.styleFrom(
+          backgroundColor: Colors.white,
+          foregroundColor: const Color(0xFF1F1F1F),
+          disabledBackgroundColor: Colors.white.withValues(alpha: 0.6),
+          minimumSize: const Size(double.infinity, 48),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          elevation: 2,
+          textStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
+        ),
+      ),
+      const SizedBox(height: 14),
+      Row(
+        children: <Widget>[
+          Expanded(child: Divider(color: Colors.white.withValues(alpha: 0.1))),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 12),
+            child: Text('o con correo', style: TextStyle(color: Color(0xFF7A7AAA), fontSize: 12)),
+          ),
+          Expanded(child: Divider(color: Colors.white.withValues(alpha: 0.1))),
+        ],
+      ),
+      const SizedBox(height: 14),
       TextField(
         controller: _correoController,
         keyboardType: TextInputType.emailAddress,
@@ -158,7 +201,16 @@ class _LoginViewState extends State<LoginView> {
       ),
       const SizedBox(height: 12),
       OutlinedButton.icon(
-        onPressed: _viewModel.cargando ? null : () => setState(() => _modo = 'local'),
+        onPressed: _viewModel.cargando
+            ? null
+            : () {
+                _viewModel.limpiarError();
+                setState(() {
+                  _modo = 'local';
+                  _errorCorreo = null;
+                  _errorClave = null;
+                });
+              },
         icon: const Icon(Icons.cast, size: 20),
         label: const Text('Red local / Sin cuenta', overflow: TextOverflow.ellipsis),
         style: OutlinedButton.styleFrom(
@@ -173,7 +225,18 @@ class _LoginViewState extends State<LoginView> {
   }
 
   List<Widget> _construirModoLocal() {
+    final bool soportaCuenta = AuthService.esPlataformaSoportada;
     return <Widget>[
+      if (!soportaCuenta)
+        const Padding(
+          padding: EdgeInsets.only(bottom: 12),
+          child: Text(
+            'El inicio de sesión con Google y correo solo está disponible en Android e iOS. '
+            'En esta plataforma puedes jugar en modo local.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Color(0xFF7A7AAA), fontSize: 12),
+          ),
+        ),
       TextField(
         controller: _nombreLocalController,
         maxLength: 16,
@@ -183,17 +246,20 @@ class _LoginViewState extends State<LoginView> {
       ),
       const SizedBox(height: 8),
       BotonPrincipal(texto: 'Entrar al juego', cargando: false, onPressed: _entrarSinCuenta),
-      const SizedBox(height: 8),
-      TextButton(
-        onPressed: () {
-          setState(() {
-            _modo = 'cuenta';
-            _errorNombreLocal = null;
-            _nombreLocalController.clear();
-          });
-        },
-        child: const Text('← Volver', style: TextStyle(color: Color(0xFF7A7AAA))),
-      ),
+      if (soportaCuenta) ...<Widget>[
+        const SizedBox(height: 8),
+        TextButton(
+          onPressed: () {
+            _viewModel.limpiarError();
+            setState(() {
+              _modo = 'cuenta';
+              _errorNombreLocal = null;
+              _nombreLocalController.clear();
+            });
+          },
+          child: const Text('← Volver', style: TextStyle(color: Color(0xFF7A7AAA))),
+        ),
+      ],
     ];
   }
 }

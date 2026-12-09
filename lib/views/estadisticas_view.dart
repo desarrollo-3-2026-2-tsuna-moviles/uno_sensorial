@@ -55,39 +55,54 @@ class EstadisticasView extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 16),
-                  GridView.count(
-                    crossAxisCount: 2,
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    mainAxisSpacing: 12,
-                    crossAxisSpacing: 12,
-                    childAspectRatio: 1.4,
-                    children: <Widget>[
-                      _TarjetaDato(
-                        icono: Icons.style,
-                        texto: 'Partidas jugadas',
-                        valor: stats.gamesPlayed,
-                        color: const Color(0xFF4CC9F0),
-                      ),
-                      _TarjetaDato(
-                        icono: Icons.emoji_events,
-                        texto: 'Victorias',
-                        valor: stats.wins,
-                        color: const Color(0xFF2EC4B6),
-                      ),
-                      _TarjetaDato(
-                        icono: Icons.close,
-                        texto: 'Derrotas',
-                        valor: stats.losses,
-                        color: const Color(0xFFE63946),
-                      ),
-                      _TarjetaDato(
-                        icono: Icons.local_fire_department,
-                        texto: 'Racha actual',
-                        valor: stats.currentStreak,
-                        color: const Color(0xFFFF9F1C),
-                      ),
-                    ],
+                  IntrinsicHeight(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        Expanded(
+                          child: _TarjetaDato(
+                            icono: Icons.style,
+                            texto: 'Partidas jugadas',
+                            valor: stats.gamesPlayed,
+                            color: const Color(0xFF4CC9F0),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: _TarjetaDato(
+                            icono: Icons.emoji_events,
+                            texto: 'Victorias',
+                            valor: stats.wins,
+                            color: const Color(0xFF2EC4B6),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  IntrinsicHeight(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        Expanded(
+                          child: _TarjetaDato(
+                            icono: Icons.close,
+                            texto: 'Derrotas',
+                            valor: stats.losses,
+                            color: const Color(0xFFE63946),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: _TarjetaDato(
+                            icono: Icons.local_fire_department,
+                            texto: 'Racha actual',
+                            valor: stats.currentStreak,
+                            color: const Color(0xFFFF9F1C),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                   const SizedBox(height: 12),
                   _TarjetaDato(

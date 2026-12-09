@@ -33,8 +33,12 @@ class _RecuperarPasswordViewState extends State<RecuperarPasswordView> {
   }
 
   Future<void> _enviar() async {
+    if (_viewModel.cargando) return;
     setState(() => _errorCorreo = _viewModel.validarCorreo(_correoController.text));
-    if (_errorCorreo != null) return;
+    if (_errorCorreo != null) {
+      _viewModel.limpiarError();
+      return;
+    }
 
     final bool ok = await _viewModel.recuperarClave(_correoController.text);
     if (ok && mounted) {
@@ -69,8 +73,10 @@ class _RecuperarPasswordViewState extends State<RecuperarPasswordView> {
           );
         }
 
-        return AuthLayout(
-          subtitulo: 'Recuperar contraseña',
+        return PopScope(
+          canPop: !_viewModel.cargando,
+          child: AuthLayout(
+            subtitulo: 'Recuperar contraseña',
           children: <Widget>[
             const Text(
               'Escribe el correo de tu cuenta y te enviaremos un enlace para crear una contraseña nueva.',
@@ -94,6 +100,7 @@ class _RecuperarPasswordViewState extends State<RecuperarPasswordView> {
               child: const Text('← Volver', style: TextStyle(color: Color(0xFF7A7AAA))),
             ),
           ],
+          ),
         );
       },
     );

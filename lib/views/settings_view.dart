@@ -287,7 +287,7 @@ class _TarjetaPerfil extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool tieneCuenta = user.method == 'firebase';
+    final bool tieneCuenta = user.tieneCuenta;
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
