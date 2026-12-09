@@ -210,6 +210,37 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
     });
   }
 
+  /// Crear sala en el servidor relay online (uno.tsuna2001.win).
+  Future<void> _crearSalaOnline() async {
+    final String? code = await _lobbyViewModel.startOnlineHost(_currentUser!.name);
+    if (!mounted) return;
+    if (code == null) {
+      _mostrarMensaje('No se pudo conectar al servidor online.');
+      return;
+    }
+    setState(() {
+      _activeRoomCode = code;
+      _isRoomHost = true;
+      _currentScreen = 'waiting';
+    });
+  }
+
+  /// Unirse a una sala en el servidor relay online usando su código.
+  Future<void> _unirseASalaOnline(String code) async {
+    final String normalized = code.trim().toUpperCase();
+    final bool ok = await _lobbyViewModel.connectToOnlineRoom(normalized, _currentUser!.name);
+    if (!mounted) return;
+    if (!ok) {
+      _mostrarMensaje('No se pudo unir a la sala $normalized');
+      return;
+    }
+    setState(() {
+      _activeRoomCode = normalized;
+      _isRoomHost = false;
+      _currentScreen = 'waiting';
+    });
+  }
+
   /// Inicia la partida en red y empieza a sincronizar los sensores a 20 Hz (RF-29/RF-30).
   void _startMultiplayerGame() {
     if (_isRoomHost) {
@@ -344,6 +375,8 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
           lobbyViewModel: _lobbyViewModel,
           onCreateRoom: (String code) => _crearSala(),
           onJoinRoom: (String ip) => _unirseASala(ip),
+          onCreateOnlineRoom: _crearSalaOnline,
+          onJoinOnlineRoom: _unirseASalaOnline,
           onBack: () => _navigateTo('menu'),
         );
 

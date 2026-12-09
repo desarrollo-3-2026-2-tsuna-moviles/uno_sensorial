@@ -8,6 +8,8 @@ class MultiplayerView extends StatefulWidget {
   final LobbyViewModel? lobbyViewModel;
   final Function(String code) onCreateRoom;
   final Function(String code) onJoinRoom;
+  final VoidCallback? onCreateOnlineRoom;
+  final Function(String roomCode)? onJoinOnlineRoom;
   final VoidCallback onBack;
 
   const MultiplayerView({
@@ -15,6 +17,8 @@ class MultiplayerView extends StatefulWidget {
     this.lobbyViewModel,
     required this.onCreateRoom,
     required this.onJoinRoom,
+    this.onCreateOnlineRoom,
+    this.onJoinOnlineRoom,
     required this.onBack,
   });
 
@@ -24,6 +28,7 @@ class MultiplayerView extends StatefulWidget {
 
 class _MultiplayerViewState extends State<MultiplayerView> {
   String _mode = 'choose'; // 'choose' o 'join'
+  bool _isOnlineMode = true;
   final TextEditingController _codeController = TextEditingController();
   String _errorMessage = '';
 
@@ -46,8 +51,16 @@ class _MultiplayerViewState extends State<MultiplayerView> {
   }
 
   void _enterJoinMode() {
-    setState(() => _mode = 'join');
-    widget.lobbyViewModel?.startRoomDiscovery();
+    setState(() {
+      _mode = 'join';
+      _errorMessage = '';
+      _codeController.clear();
+    });
+    if (_isOnlineMode) {
+      widget.lobbyViewModel?.fetchOnlineRooms();
+    } else {
+      widget.lobbyViewModel?.startRoomDiscovery();
+    }
   }
 
   String _generateRoomCode() {
@@ -57,12 +70,30 @@ class _MultiplayerViewState extends State<MultiplayerView> {
   }
 
   void _handleCreate() {
+    if (_isOnlineMode && widget.onCreateOnlineRoom != null) {
+      widget.onCreateOnlineRoom!();
+      return;
+    }
     final String code = _generateRoomCode();
     widget.onCreateRoom(code);
   }
 
-  /// RF-27: Unirse escribiendo la IP del anfitrión (ej: 192.168.1.10)
+  /// RF-27: Unirse escribiendo el código de sala (online) o la IP del anfitrión (LAN)
   void _handleJoin() {
+    if (_isOnlineMode) {
+      final String code = _codeController.text.trim().toUpperCase();
+      if (!RegExp(r'^[A-Z0-9]{6}$').hasMatch(code)) {
+        setState(() => _errorMessage = 'Ingresa un código de 6 caracteres (ej: ABCD12)');
+        return;
+      }
+      if (widget.onJoinOnlineRoom != null) {
+        widget.onJoinOnlineRoom!(code);
+      } else {
+        widget.onJoinRoom(code);
+      }
+      return;
+    }
+
     final String ip = _codeController.text.trim();
     if (ip.split('.').length != 4) {
       setState(() => _errorMessage = 'Ingresa una IP válida (ej: 192.168.1.10)');
@@ -183,13 +214,44 @@ class _MultiplayerViewState extends State<MultiplayerView> {
                                     style: TextStyle(color: Color(0xFF7A7AAA), fontSize: 13),
                                     textAlign: TextAlign.center,
                                   ),
-                                  const SizedBox(height: 20),
+                                  const SizedBox(height: 16),
+
+                                  // Selector de modo: En línea vs Wi-Fi Local
+                                  Container(
+                                    padding: const EdgeInsets.all(4),
+                                    decoration: BoxDecoration(
+                                      color: Colors.white.withValues(alpha: 0.06),
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+                                    ),
+                                    child: Row(
+                                      children: <Widget>[
+                                        Expanded(
+                                          child: _ModeSegmentButton(
+                                            label: '🌐 En línea',
+                                            selected: _isOnlineMode,
+                                            onTap: () => setState(() => _isOnlineMode = true),
+                                          ),
+                                        ),
+                                        Expanded(
+                                          child: _ModeSegmentButton(
+                                            label: '📶 Wi-Fi Local',
+                                            selected: !_isOnlineMode,
+                                            onTap: () => setState(() => _isOnlineMode = false),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(height: 16),
 
                                   // Opción 1: Crear Partida
                                   RepaintBoundary(
                                     child: _MultiplayerOptionButton(
                                       title: 'Crear Partida',
-                                      subtitle: 'Tu celular será el anfitrión',
+                                      subtitle: _isOnlineMode
+                                          ? 'Crea una sala en internet con código'
+                                          : 'Tu celular será el anfitrión',
                                       iconText: '➕',
                                       gradient: const LinearGradient(
                                         colors: <Color>[Color(0xFF4CC9F0), Color(0xFF1565A3)],
@@ -204,7 +266,9 @@ class _MultiplayerViewState extends State<MultiplayerView> {
                                   RepaintBoundary(
                                     child: _MultiplayerOptionButton(
                                       title: 'Conectarse a Partida',
-                                      subtitle: 'Busca salas en Wi-Fi o ingresa IP',
+                                      subtitle: _isOnlineMode
+                                          ? 'Busca salas abiertas o ingresa un código'
+                                          : 'Busca salas en Wi-Fi o ingresa IP',
                                       iconText: '🔗',
                                       isOutlined: true,
                                       onTap: _enterJoinMode,
@@ -223,30 +287,56 @@ class _MultiplayerViewState extends State<MultiplayerView> {
                                     ),
                                   ),
                                   const SizedBox(height: 4),
-                                  const Text(
-                                    'Elige una sala detectada o ingresa la IP del anfitrión',
-                                    style: TextStyle(color: Color(0xFF7A7AAA), fontSize: 13),
+                                  Text(
+                                    _isOnlineMode
+                                        ? 'Elige una sala abierta o ingresa el código de 6 caracteres'
+                                        : 'Elige una sala detectada o ingresa la IP del anfitrión',
+                                    style: const TextStyle(color: Color(0xFF7A7AAA), fontSize: 13),
                                     textAlign: TextAlign.center,
                                   ),
                                   if (widget.lobbyViewModel != null) ...<Widget>[
                                     const SizedBox(height: 16),
                                     _DiscoveredRoomsSection(
-                                      rooms: widget.lobbyViewModel!.discoveredRooms,
-                                      isDiscovering: widget.lobbyViewModel!.isDiscovering,
-                                      onRefresh: () => widget.lobbyViewModel!.refreshDiscoveredRooms(),
+                                      title: _isOnlineMode ? 'Salas en línea' : 'Salas en la red local',
+                                      emptyText: _isOnlineMode
+                                          ? 'No hay salas abiertas ahora'
+                                          : 'Buscando salas en Wi-Fi...',
+                                      rooms: _isOnlineMode
+                                          ? widget.lobbyViewModel!.onlineRooms
+                                          : widget.lobbyViewModel!.discoveredRooms,
+                                      isDiscovering: _isOnlineMode
+                                          ? widget.lobbyViewModel!.isFetchingOnlineRooms
+                                          : widget.lobbyViewModel!.isDiscovering,
+                                      onRefresh: () => _isOnlineMode
+                                          ? widget.lobbyViewModel!.fetchOnlineRooms()
+                                          : widget.lobbyViewModel!.refreshDiscoveredRooms(),
                                       onSelectRoom: (DiscoveredRoom r) {
-                                        widget.lobbyViewModel!.stopRoomDiscovery();
-                                        widget.onJoinRoom(r.hostIp);
+                                        if (_isOnlineMode) {
+                                          final String code = r.roomCode ?? r.hostIp;
+                                          if (widget.onJoinOnlineRoom != null) {
+                                            widget.onJoinOnlineRoom!(code);
+                                          } else {
+                                            widget.onJoinRoom(code);
+                                          }
+                                        } else {
+                                          widget.lobbyViewModel!.stopRoomDiscovery();
+                                          widget.onJoinRoom(r.hostIp);
+                                        }
                                       },
                                     ),
                                   ],
                                   const SizedBox(height: 16),
 
-                                  // Campo de Texto para Código de Sala
+                                  // Campo de Texto para Código de Sala o IP
                                   TextField(
                                     controller: _codeController,
-                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                    maxLength: 15,
+                                    keyboardType: _isOnlineMode
+                                        ? TextInputType.text
+                                        : const TextInputType.numberWithOptions(decimal: true),
+                                    textCapitalization: _isOnlineMode
+                                        ? TextCapitalization.characters
+                                        : TextCapitalization.none,
+                                    maxLength: _isOnlineMode ? 6 : 15,
                                     textAlign: TextAlign.center,
                                     style: const TextStyle(
                                       color: Color(0xFFF0F0F0),
@@ -255,7 +345,7 @@ class _MultiplayerViewState extends State<MultiplayerView> {
                                       letterSpacing: 1,
                                     ),
                                     decoration: InputDecoration(
-                                      hintText: 'Ej: 192.168.1.10',
+                                      hintText: _isOnlineMode ? 'Ej: ABCD12' : 'Ej: 192.168.1.10',
                                       hintStyle: TextStyle(
                                         color: Colors.white.withValues(alpha: 0.25),
                                         fontSize: 18,
@@ -430,13 +520,54 @@ class _MultiplayerOptionButton extends StatelessWidget {
   }
 }
 
+class _ModeSegmentButton extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _ModeSegmentButton({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(9),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        decoration: BoxDecoration(
+          color: selected ? const Color(0xFF4CC9F0).withValues(alpha: 0.22) : Colors.transparent,
+          borderRadius: BorderRadius.circular(9),
+          border: selected ? Border.all(color: const Color(0xFF4CC9F0).withValues(alpha: 0.6)) : null,
+        ),
+        child: Text(
+          label,
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: selected ? Colors.white : const Color(0xFF7A7AAA),
+            fontWeight: FontWeight.w800,
+            fontSize: 13,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _DiscoveredRoomsSection extends StatelessWidget {
+  final String title;
+  final String emptyText;
   final List<DiscoveredRoom> rooms;
   final bool isDiscovering;
   final VoidCallback onRefresh;
   final void Function(DiscoveredRoom room) onSelectRoom;
 
   const _DiscoveredRoomsSection({
+    required this.title,
+    required this.emptyText,
     required this.rooms,
     required this.isDiscovering,
     required this.onRefresh,
@@ -458,10 +589,10 @@ class _DiscoveredRoomsSection extends StatelessWidget {
         children: <Widget>[
           Row(
             children: <Widget>[
-              const Expanded(
+              Expanded(
                 child: Text(
-                  'Salas en la red local',
-                  style: TextStyle(
+                  title,
+                  style: const TextStyle(
                     color: Color(0xFFF0F0F0),
                     fontWeight: FontWeight.bold,
                     fontSize: 13,
@@ -484,12 +615,12 @@ class _DiscoveredRoomsSection extends StatelessWidget {
             ],
           ),
           if (rooms.isEmpty)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 8),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
               child: Text(
-                'Buscando salas en Wi-Fi...',
+                emptyText,
                 textAlign: TextAlign.center,
-                style: TextStyle(color: Color(0xFF7A7AAA), fontSize: 12),
+                style: const TextStyle(color: Color(0xFF7A7AAA), fontSize: 12),
               ),
             )
           else
