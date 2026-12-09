@@ -23,15 +23,21 @@ import 'views/waiting_room_view.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // RF-01 a RF-04: Firebase Auth. Si falla, la app sigue funcionando en modo local.
-  try {
-    await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
-  } catch (e) {
-    debugPrint('Firebase no se pudo iniciar: $e');
+  // RF-01 a RF-04: Firebase Auth (solo en Android e iOS). Si falla, la app sigue funcionando en modo local.
+  if (AuthService.esPlataformaSoportada) {
+    try {
+      await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+    } catch (e) {
+      debugPrint('Firebase no se pudo iniciar: $e');
+    }
   }
 
   // RF-05 a RF-08: almacenamiento local con Hive.
-  await LocalStorageService.inicializar();
+  try {
+    await LocalStorageService.inicializar();
+  } catch (e) {
+    debugPrint('Hive no se pudo iniciar: $e');
+  }
 
   SystemChrome.setPreferredOrientations(<DeviceOrientation>[
     DeviceOrientation.portraitUp,
@@ -103,6 +109,7 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
     if (usuarioGuardado != null) {
       _currentUser = usuarioGuardado;
       _currentScreen = 'menu';
+      _ajustes.cambiarUsuario(usuarioGuardado.idEstadisticas);
     }
 
     _netService = LanNetworkService();
@@ -302,17 +309,19 @@ class _NavigationFlowHandlerState extends State<_NavigationFlowHandler> {
   }
 
   void _onLogin(AppUser user) {
+    _ajustes.cambiarUsuario(user.idEstadisticas);
     setState(() {
       _currentUser = user;
       _currentScreen = 'menu';
     });
   }
 
-  /// RF-04: cerrar sesión (si tenía cuenta, también se cierra en Firebase).
+  /// RF-04: cerrar sesión (si tenía cuenta, también se cierra en Firebase/Google).
   Future<void> _onLogout() async {
-    if (_currentUser?.method == 'firebase') {
+    if (_currentUser?.tieneCuenta ?? false) {
       await _authService.cerrarSesion();
     }
+    _ajustes.cambiarUsuario('default');
     if (!mounted) return;
     setState(() {
       _currentUser = null;

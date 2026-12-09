@@ -24,8 +24,8 @@ class LocalStorageService {
   Map<String, dynamic>? leerEstadisticas(String idUsuario) {
     if (!estaListo) return null;
     final dynamic datos = Hive.box<dynamic>(cajaEstadisticas).get(idUsuario);
-    if (datos == null) return null;
-    return Map<String, dynamic>.from(datos as Map);
+    if (datos is! Map) return null;
+    return Map<String, dynamic>.from(datos);
   }
 
   Future<void> guardarEstadisticas(String idUsuario, Map<String, dynamic> datos) async {

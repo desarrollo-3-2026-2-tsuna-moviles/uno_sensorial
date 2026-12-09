@@ -11,6 +11,17 @@ class AuthViewModel extends ChangeNotifier {
 
   bool cargando = false;
   String mensajeError = '';
+  bool _disposed = false;
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
+  void _notificar() {
+    if (!_disposed) notifyListeners();
+  }
 
   // ---------------------------------------------------------------- validaciones
 
@@ -41,8 +52,23 @@ class AuthViewModel extends ChangeNotifier {
 
   // ---------------------------------------------------------------- acciones
 
+  /// RF-02: iniciar sesión con Google. Devuelve null si el usuario canceló o hubo error.
+  Future<AppUser?> iniciarSesionConGoogle() async {
+    if (cargando) return null;
+    _empezar();
+    try {
+      final AppUser? usuario = await _servicio.iniciarSesionConGoogle();
+      _terminar('');
+      return usuario;
+    } catch (e) {
+      _terminar(AuthService.mensajeDeError(e));
+      return null;
+    }
+  }
+
   /// RF-02. Devuelve el usuario si todo salió bien, o null si hubo error.
   Future<AppUser?> iniciarSesion(String correo, String clave) async {
+    if (cargando) return null;
     _empezar();
     try {
       final AppUser usuario = await _servicio.iniciarSesion(correo.trim(), clave);
@@ -56,6 +82,7 @@ class AuthViewModel extends ChangeNotifier {
 
   /// RF-01.
   Future<AppUser?> registrar(String nombre, String correo, String clave) async {
+    if (cargando) return null;
     _empezar();
     try {
       final AppUser usuario = await _servicio.registrar(nombre.trim(), correo.trim(), clave);
@@ -69,6 +96,7 @@ class AuthViewModel extends ChangeNotifier {
 
   /// RF-03. Devuelve true si el correo se envió.
   Future<bool> recuperarClave(String correo) async {
+    if (cargando) return false;
     _empezar();
     try {
       await _servicio.recuperarClave(correo.trim());
@@ -81,19 +109,20 @@ class AuthViewModel extends ChangeNotifier {
   }
 
   void limpiarError() {
+    if (mensajeError.isEmpty) return;
     mensajeError = '';
-    notifyListeners();
+    _notificar();
   }
 
   void _empezar() {
     cargando = true;
     mensajeError = '';
-    notifyListeners();
+    _notificar();
   }
 
   void _terminar(String error) {
     cargando = false;
     mensajeError = error;
-    notifyListeners();
+    _notificar();
   }
 }

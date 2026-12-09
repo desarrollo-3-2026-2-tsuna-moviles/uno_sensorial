@@ -4,14 +4,19 @@ import '../models/skin_model.dart';
 import '../services/local_storage_service.dart';
 import 'gesture_viewmodel.dart';
 
-/// ViewModel de Configuración (RF-06, RF-07 y RF-08).
-/// Guarda todo en el almacenamiento local para que se conserve al cerrar la app.
+/// ViewModel de Configuración (RF-06 a RF-08, RNF-11).
+/// Guarda los ajustes por usuario en el almacenamiento local para que se conserven al cerrar la app.
 class SettingsViewModel extends ChangeNotifier {
-  SettingsViewModel({LocalStorageService? storage}) : _storage = storage ?? LocalStorageService() {
+  SettingsViewModel({LocalStorageService? storage, String userId = 'default'})
+      : _storage = storage ?? LocalStorageService(),
+        _userId = userId.isEmpty ? 'default' : userId {
     cargar();
   }
 
   final LocalStorageService _storage;
+  String _userId;
+
+  String _clave(String nombre) => '$_userId:$nombre';
 
   // Valores de fábrica
   static const double volumenDefecto = 0.7;
@@ -37,21 +42,43 @@ class SettingsViewModel extends ChangeNotifier {
   String reversoId = 'clasico';
   String tapeteId = 'verde';
 
-  /// Lee los valores guardados (si no hay nada guardado usa los de fábrica).
+  /// RNF-11: cambia el usuario activo y recarga sus preferencias y skins.
+  void cambiarUsuario(String userId) {
+    final String nuevoId = userId.isEmpty ? 'default' : userId;
+    if (nuevoId == _userId) return;
+    _userId = nuevoId;
+    cargar();
+  }
+
+  /// Lee los valores guardados del usuario actual (si no hay nada guardado usa los de fábrica).
   void cargar() {
-    musicaActiva = _storage.leerAjuste('musicaActiva', true) as bool;
-    efectosActivos = _storage.leerAjuste('efectosActivos', true) as bool;
-    volumenMusica = (_storage.leerAjuste('volumenMusica', volumenDefecto) as num).toDouble();
-    volumenEfectos = (_storage.leerAjuste('volumenEfectos', volumenDefecto) as num).toDouble();
+    final dynamic rawMusica = _storage.leerAjuste(_clave('musicaActiva'), true);
+    musicaActiva = rawMusica is bool ? rawMusica : true;
 
-    sensibilidadInclinacion =
-        (_storage.leerAjuste('sensibilidadInclinacion', sensibilidadDefecto) as num).toDouble();
-    sensibilidadSacudida =
-        (_storage.leerAjuste('sensibilidadSacudida', sensibilidadDefecto) as num).toDouble();
-    sensibilidadGiro = (_storage.leerAjuste('sensibilidadGiro', sensibilidadDefecto) as num).toDouble();
+    final dynamic rawEfectos = _storage.leerAjuste(_clave('efectosActivos'), true);
+    efectosActivos = rawEfectos is bool ? rawEfectos : true;
 
-    reversoId = _storage.leerAjuste('reversoId', 'clasico') as String;
-    tapeteId = _storage.leerAjuste('tapeteId', 'verde') as String;
+    final dynamic rawVolMusica = _storage.leerAjuste(_clave('volumenMusica'), volumenDefecto);
+    volumenMusica = rawVolMusica is num ? rawVolMusica.toDouble().clamp(0.0, 1.0) : volumenDefecto;
+
+    final dynamic rawVolEfectos = _storage.leerAjuste(_clave('volumenEfectos'), volumenDefecto);
+    volumenEfectos = rawVolEfectos is num ? rawVolEfectos.toDouble().clamp(0.0, 1.0) : volumenDefecto;
+
+    final dynamic rawInc = _storage.leerAjuste(_clave('sensibilidadInclinacion'), sensibilidadDefecto);
+    sensibilidadInclinacion = rawInc is num ? rawInc.toDouble().clamp(1.0, 10.0) : sensibilidadDefecto;
+
+    final dynamic rawSac = _storage.leerAjuste(_clave('sensibilidadSacudida'), sensibilidadDefecto);
+    sensibilidadSacudida = rawSac is num ? rawSac.toDouble().clamp(1.0, 10.0) : sensibilidadDefecto;
+
+    final dynamic rawGiro = _storage.leerAjuste(_clave('sensibilidadGiro'), sensibilidadDefecto);
+    sensibilidadGiro = rawGiro is num ? rawGiro.toDouble().clamp(1.0, 10.0) : sensibilidadDefecto;
+
+    final dynamic rawReverso = _storage.leerAjuste(_clave('reversoId'), 'clasico');
+    reversoId = rawReverso is String ? rawReverso : 'clasico';
+
+    final dynamic rawTapete = _storage.leerAjuste(_clave('tapeteId'), 'verde');
+    tapeteId = rawTapete is String ? rawTapete : 'verde';
+
     _aplicarSkins();
     notifyListeners();
   }
@@ -60,59 +87,64 @@ class SettingsViewModel extends ChangeNotifier {
 
   void cambiarMusicaActiva(bool valor) {
     musicaActiva = valor;
-    _storage.guardarAjuste('musicaActiva', valor);
+    _storage.guardarAjuste(_clave('musicaActiva'), valor);
     notifyListeners();
   }
 
   void cambiarEfectosActivos(bool valor) {
     efectosActivos = valor;
-    _storage.guardarAjuste('efectosActivos', valor);
+    _storage.guardarAjuste(_clave('efectosActivos'), valor);
     notifyListeners();
   }
 
   void cambiarVolumenMusica(double valor) {
-    volumenMusica = valor;
-    _storage.guardarAjuste('volumenMusica', valor);
+    volumenMusica = valor.clamp(0.0, 1.0);
+    _storage.guardarAjuste(_clave('volumenMusica'), volumenMusica);
     notifyListeners();
   }
 
   void cambiarVolumenEfectos(double valor) {
-    volumenEfectos = valor;
-    _storage.guardarAjuste('volumenEfectos', valor);
+    volumenEfectos = valor.clamp(0.0, 1.0);
+    _storage.guardarAjuste(_clave('volumenEfectos'), volumenEfectos);
     notifyListeners();
   }
 
   // ---------------------------------------------------------------- RF-08
 
   void cambiarSensibilidadInclinacion(double valor) {
-    sensibilidadInclinacion = valor;
-    _storage.guardarAjuste('sensibilidadInclinacion', valor);
+    sensibilidadInclinacion = valor.clamp(1.0, 10.0);
+    _storage.guardarAjuste(_clave('sensibilidadInclinacion'), sensibilidadInclinacion);
     notifyListeners();
   }
 
   void cambiarSensibilidadSacudida(double valor) {
-    sensibilidadSacudida = valor;
-    _storage.guardarAjuste('sensibilidadSacudida', valor);
+    sensibilidadSacudida = valor.clamp(1.0, 10.0);
+    _storage.guardarAjuste(_clave('sensibilidadSacudida'), sensibilidadSacudida);
     notifyListeners();
   }
 
   void cambiarSensibilidadGiro(double valor) {
-    sensibilidadGiro = valor;
-    _storage.guardarAjuste('sensibilidadGiro', valor);
+    sensibilidadGiro = valor.clamp(1.0, 10.0);
+    _storage.guardarAjuste(_clave('sensibilidadGiro'), sensibilidadGiro);
     notifyListeners();
   }
 
   /// Vuelve la sensibilidad a los valores de fábrica.
   void restablecerSensibilidad() {
-    cambiarSensibilidadInclinacion(sensibilidadDefecto);
-    cambiarSensibilidadSacudida(sensibilidadDefecto);
-    cambiarSensibilidadGiro(sensibilidadDefecto);
+    sensibilidadInclinacion = sensibilidadDefecto;
+    sensibilidadSacudida = sensibilidadDefecto;
+    sensibilidadGiro = sensibilidadDefecto;
+    _storage.guardarAjuste(_clave('sensibilidadInclinacion'), sensibilidadDefecto);
+    _storage.guardarAjuste(_clave('sensibilidadSacudida'), sensibilidadDefecto);
+    _storage.guardarAjuste(_clave('sensibilidadGiro'), sensibilidadDefecto);
+    notifyListeners();
   }
 
   /// Convierte la sensibilidad (1..10) en umbral: más sensibilidad = umbral más bajo.
   /// Con 5 queda igual al valor base; con 10 queda a la mitad; con 1 sube un 40 %.
   double calcularUmbral(double umbralBase, double sensibilidad) {
-    return umbralBase * (1.5 - sensibilidad / 10);
+    final double s = sensibilidad.clamp(1.0, 10.0);
+    return umbralBase * (1.5 - s / 10);
   }
 
   /// Aplica la sensibilidad guardada a los gestos de la partida.
@@ -126,14 +158,14 @@ class SettingsViewModel extends ChangeNotifier {
 
   void elegirReverso(String id) {
     reversoId = id;
-    _storage.guardarAjuste('reversoId', id);
+    _storage.guardarAjuste(_clave('reversoId'), id);
     _aplicarSkins();
     notifyListeners();
   }
 
   void elegirTapete(String id) {
     tapeteId = id;
-    _storage.guardarAjuste('tapeteId', id);
+    _storage.guardarAjuste(_clave('tapeteId'), id);
     _aplicarSkins();
     notifyListeners();
   }

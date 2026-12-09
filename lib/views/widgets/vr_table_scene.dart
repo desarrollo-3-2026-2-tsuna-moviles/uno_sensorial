@@ -226,8 +226,9 @@ class _TableCenterPiece extends StatelessWidget {
             children: <Widget>[
               _label('MAZO'),
               const SizedBox(height: 4),
-              const CartaUnoWidget(
-                card: UnoCard(id: 'deck', color: UnoColor.red, type: UnoType.number),
+              // ignore: prefer_const_constructors
+              CartaUnoWidget(
+                card: const UnoCard(id: 'deck', color: UnoColor.red, type: UnoType.number),
                 isFaceUp: false,
                 width: _w,
                 height: _h,
