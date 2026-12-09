@@ -9,6 +9,7 @@ import '../viewmodels/game_3d_viewmodel.dart';
 import '../viewmodels/gesture_viewmodel.dart';
 import '../viewmodels/lobby_viewmodel.dart';
 import '../viewmodels/sensor_viewmodel.dart';
+import '../viewmodels/settings_viewmodel.dart';
 import 'vr/pseudo_view.dart';
 import 'widgets/animacion_confirmacion.dart';
 import 'widgets/end_game_dialog.dart';
@@ -33,12 +34,16 @@ class Game3DTableView extends StatefulWidget {
   /// Solo en multijugador: fuente de las orientaciones de los rivales (RF-19).
   final LobbyViewModel? lobbyViewModel;
 
+  /// RF-08: sensibilidad guardada en Configuración (opcional).
+  final SettingsViewModel? ajustes;
+
   const Game3DTableView({
     super.key,
     required this.game3DViewModel,
     required this.sensorViewModel,
     required this.onExit,
     this.lobbyViewModel,
+    this.ajustes,
   });
 
   @override
@@ -89,6 +94,7 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
       gameViewModel: widget.game3DViewModel,
       sensorViewModel: widget.sensorViewModel,
     );
+    widget.ajustes?.aplicarAGestos(_gestureViewModel); // RF-08
 
     widget.sensorViewModel.addListener(_sincronizarManoRevelada);
     widget.game3DViewModel.addListener(_sincronizarManoRevelada);

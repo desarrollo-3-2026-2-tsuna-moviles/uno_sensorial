@@ -1,350 +1,265 @@
-import 'dart:math';
 import 'package:flutter/material.dart';
+import '../models/app_user.dart';
+import '../services/auth_service.dart';
+import '../viewmodels/auth_viewmodel.dart';
+import 'recuperar_password_view.dart';
+import 'registro_view.dart';
+import 'widgets/auth_layout.dart';
 
-/// Modelo ligero para el usuario autenticado
-class AppUser {
-  final String name;
-  final String initial;
-  final String method; // 'google' o 'local'
+// Las otras vistas importan AppUser desde este archivo, por eso se re-exporta.
+export '../models/app_user.dart';
 
-  const AppUser({
-    required this.name,
-    required this.initial,
-    required this.method,
-  });
-}
-
-/// Pantalla de Inicio de Sesión 100% Responsiva y Optimizada a 120 FPS
+/// Pantalla de Inicio de Sesión (RF-02).
+/// Permite entrar con correo/contraseña (Firebase) o jugar sin cuenta en red local.
 class LoginView extends StatefulWidget {
   final Function(AppUser user) onLogin;
 
-  const LoginView({
-    super.key,
-    required this.onLogin,
-  });
+  const LoginView({super.key, required this.onLogin});
 
   @override
   State<LoginView> createState() => _LoginViewState();
 }
 
 class _LoginViewState extends State<LoginView> {
-  String _mode = 'choose'; // 'choose' o 'local'
-  final TextEditingController _nameController = TextEditingController();
-  String _errorMessage = '';
+  final AuthViewModel _viewModel = AuthViewModel();
+  final TextEditingController _correoController = TextEditingController();
+  final TextEditingController _claveController = TextEditingController();
+  final TextEditingController _nombreLocalController = TextEditingController();
+
+  late String _modo = AuthService.esPlataformaSoportada ? 'cuenta' : 'local'; // 'cuenta' o 'local'
+  bool _ocultarClave = true;
+  String? _errorCorreo;
+  String? _errorClave;
+  String? _errorNombreLocal;
 
   @override
   void dispose() {
-    _nameController.dispose();
+    _viewModel.dispose();
+    _correoController.dispose();
+    _claveController.dispose();
+    _nombreLocalController.dispose();
     super.dispose();
   }
 
-  void _handleGoogleLogin() {
-    widget.onLogin(const AppUser(
-      name: 'Jugador Google',
-      initial: 'J',
-      method: 'google',
-    ));
-  }
-
-  void _handleLocalLogin() {
-    final String name = _nameController.text.trim();
-    if (name.isEmpty) {
-      setState(() => _errorMessage = 'Ingresa un nombre');
+  Future<void> _iniciarSesion() async {
+    if (_viewModel.cargando) return;
+    setState(() {
+      _errorCorreo = _viewModel.validarCorreo(_correoController.text);
+      _errorClave = _viewModel.validarClave(_claveController.text);
+    });
+    if (_errorCorreo != null || _errorClave != null) {
+      _viewModel.limpiarError();
       return;
     }
-    widget.onLogin(AppUser(
-      name: name,
-      initial: name[0].toUpperCase(),
-      method: 'local',
-    ));
+
+    final AppUser? usuario = await _viewModel.iniciarSesion(_correoController.text, _claveController.text);
+    if (usuario != null && mounted) {
+      widget.onLogin(usuario);
+    }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      body: Container(
-        width: double.infinity,
-        height: double.infinity,
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            colors: <Color>[
-              Color(0xFF0D0D1A),
-              Color(0xFF1A0A2E),
-              Color(0xFF0D1A2E),
-            ],
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-          ),
-        ),
-        child: Stack(
-          alignment: Alignment.center,
-          children: <Widget>[
-            // Cartas Flotantes Decorativas con Aislamiento de Pintura RepaintBoundary (Sin Opacity saveLayer)
-            const RepaintBoundary(
-              child: _FloatingCardsBackground(),
-            ),
+  Future<void> _iniciarSesionConGoogle() async {
+    if (_viewModel.cargando) return;
+    setState(() {
+      _errorCorreo = null;
+      _errorClave = null;
+    });
+    final AppUser? usuario = await _viewModel.iniciarSesionConGoogle();
+    if (usuario != null && mounted) {
+      widget.onLogin(usuario);
+    }
+  }
 
-            // Estructura de Scroll Responsivo y Optimizado
-            SafeArea(
-              child: LayoutBuilder(
-                builder: (BuildContext context, BoxConstraints constraints) {
-                  return SingleChildScrollView(
-                    physics: const BouncingScrollPhysics(),
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(minHeight: constraints.maxHeight),
-                      child: Center(
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-                          child: Container(
-                            constraints: const BoxConstraints(maxWidth: 400),
-                            padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 32),
-                            decoration: BoxDecoration(
-                              color: const Color(0xF116163A),
-                              borderRadius: BorderRadius.circular(24),
-                              border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
-                              boxShadow: const <BoxShadow>[
-                                BoxShadow(
-                                  color: Colors.black54,
-                                  blurRadius: 40,
-                                  offset: Offset(0, 20),
-                                ),
-                              ],
-                            ),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: <Widget>[
-                                // Insignia / Logo de UNO
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 8),
-                                  decoration: BoxDecoration(
-                                    gradient: const LinearGradient(
-                                      colors: <Color>[Color(0xFFE63946), Color(0xFFC41E3A)],
-                                      begin: Alignment.topLeft,
-                                      end: Alignment.bottomRight,
-                                    ),
-                                    borderRadius: BorderRadius.circular(20),
-                                    boxShadow: const <BoxShadow>[
-                                      BoxShadow(
-                                        color: Color(0x80E63946),
-                                        blurRadius: 20,
-                                        offset: Offset(0, 6),
-                                      ),
-                                    ],
-                                  ),
-                                  child: const Text(
-                                    'UNO',
-                                    style: TextStyle(
-                                      color: Color(0xFFFFD60A),
-                                      fontWeight: FontWeight.w900,
-                                      fontSize: 44,
-                                      letterSpacing: 4,
-                                      shadows: <Shadow>[
-                                        Shadow(color: Colors.black38, blurRadius: 8, offset: Offset(0, 3)),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(height: 12),
-                                const Text(
-                                  'El juego de cartas más épico',
-                                  style: TextStyle(color: Color(0xFF7A7AAA), fontSize: 14),
-                                  textAlign: TextAlign.center,
-                                ),
-                                const SizedBox(height: 28),
+  void _entrarSinCuenta() {
+    final String nombre = _nombreLocalController.text.trim();
+    if (nombre.isEmpty) {
+      setState(() => _errorNombreLocal = 'Ingresa un nombre');
+      return;
+    }
+    widget.onLogin(AppUser(name: nombre, initial: nombre[0].toUpperCase(), method: 'local'));
+  }
 
-                                if (_mode == 'choose') ...<Widget>[
-                                  // Botón Continuar con Google
-                                  ElevatedButton(
-                                    onPressed: _handleGoogleLogin,
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: Colors.white,
-                                      foregroundColor: const Color(0xFF1A1A2E),
-                                      minimumSize: const Size(double.infinity, 48),
-                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                                      elevation: 4,
-                                    ),
-                                    child: const Row(
-                                      mainAxisAlignment: MainAxisAlignment.center,
-                                      children: <Widget>[
-                                        Icon(Icons.g_mobiledata, size: 28, color: Color(0xFF4285F4)),
-                                        SizedBox(width: 8),
-                                        Flexible(
-                                          child: Text(
-                                            'Continuar con Google',
-                                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  const SizedBox(height: 16),
+  Future<void> _abrirRegistro() async {
+    _viewModel.limpiarError();
+    final AppUser? nuevo = await Navigator.of(context).push<AppUser>(
+      MaterialPageRoute<AppUser>(builder: (_) => const RegistroView()),
+    );
+    if (nuevo != null && mounted) {
+      widget.onLogin(nuevo);
+    }
+  }
 
-                                  // Divisor "o"
-                                  Row(
-                                    children: <Widget>[
-                                      Expanded(child: Divider(color: Colors.white.withValues(alpha: 0.1))),
-                                      const Padding(
-                                        padding: EdgeInsets.symmetric(horizontal: 12),
-                                        child: Text('o', style: TextStyle(color: Color(0xFF7A7AAA), fontSize: 13)),
-                                      ),
-                                      Expanded(child: Divider(color: Colors.white.withValues(alpha: 0.1))),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 16),
-
-                                  // Botón Red Local / Sin Cuenta
-                                  OutlinedButton.icon(
-                                    onPressed: () => setState(() => _mode = 'local'),
-                                    icon: const Icon(Icons.cast, size: 20),
-                                    label: const Text(
-                                      'Red local / Sin cuenta',
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                    style: OutlinedButton.styleFrom(
-                                      foregroundColor: const Color(0xFFF0F0F0),
-                                      side: BorderSide(color: Colors.white.withValues(alpha: 0.2), width: 1.5),
-                                      minimumSize: const Size(double.infinity, 48),
-                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                                      textStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                                    ),
-                                  ),
-                                ] else ...<Widget>[
-                                  // Modo Local
-                                  const Align(
-                                    alignment: Alignment.centerLeft,
-                                    child: Text(
-                                      'Tu nombre',
-                                      style: TextStyle(color: Color(0xFF7A7AAA), fontSize: 13, fontWeight: FontWeight.bold),
-                                    ),
-                                  ),
-                                  const SizedBox(height: 8),
-                                  TextField(
-                                    controller: _nameController,
-                                    maxLength: 16,
-                                    style: const TextStyle(color: Color(0xFFF0F0F0), fontSize: 16),
-                                    decoration: InputDecoration(
-                                      hintText: 'Ej: Jugador1',
-                                      hintStyle: TextStyle(color: Colors.white.withValues(alpha: 0.3)),
-                                      filled: true,
-                                      fillColor: Colors.white.withValues(alpha: 0.07),
-                                      errorText: _errorMessage.isNotEmpty ? _errorMessage : null,
-                                      border: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(10),
-                                        borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.15)),
-                                      ),
-                                      enabledBorder: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(10),
-                                        borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.15)),
-                                      ),
-                                      focusedBorder: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(10),
-                                        borderSide: const BorderSide(color: Color(0xFFE63946), width: 1.5),
-                                      ),
-                                    ),
-                                    onSubmitted: (_) => _handleLocalLogin(),
-                                  ),
-                                  const SizedBox(height: 16),
-
-                                  ElevatedButton(
-                                    onPressed: _handleLocalLogin,
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: const Color(0xFFE63946),
-                                      foregroundColor: Colors.white,
-                                      minimumSize: const Size(double.infinity, 48),
-                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                                      elevation: 6,
-                                    ),
-                                    child: const Text(
-                                      'Entrar al juego',
-                                      style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
-                                    ),
-                                  ),
-                                  const SizedBox(height: 8),
-
-                                  TextButton(
-                                    onPressed: () {
-                                      setState(() {
-                                        _mode = 'choose';
-                                        _errorMessage = '';
-                                        _nameController.clear();
-                                      });
-                                    },
-                                    child: const Text('← Volver', style: TextStyle(color: Color(0xFF7A7AAA))),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
-          ],
-        ),
+  void _abrirRecuperar() {
+    _viewModel.limpiarError();
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => RecuperarPasswordView(correoInicial: _correoController.text.trim()),
       ),
     );
   }
-}
-
-/// Renderiza las cartas flotantes traslúcidas de fondo optimizadas sin Opacity saveLayer
-class _FloatingCardsBackground extends StatelessWidget {
-  const _FloatingCardsBackground();
 
   @override
   Widget build(BuildContext context) {
-    final List<Map<String, dynamic>> cards = <Map<String, dynamic>>[
-      <String, dynamic>{'color': const Color(0xFFE63946), 'rot': -0.26, 'x': -0.38, 'y': -0.35, 'label': '7'},
-      <String, dynamic>{'color': const Color(0xFFFFD60A), 'rot': 0.35, 'x': 0.38, 'y': -0.40, 'label': '+2'},
-      <String, dynamic>{'color': const Color(0xFF2EC4B6), 'rot': -0.14, 'x': -0.40, 'y': 0.35, 'label': '↺'},
-      <String, dynamic>{'color': const Color(0xFF4CC9F0), 'rot': 0.24, 'x': 0.40, 'y': 0.32, 'label': '⊘'},
-      <String, dynamic>{'color': const Color(0xFFE63946), 'rot': 0.52, 'x': 0.32, 'y': -0.05, 'label': '3'},
-      <String, dynamic>{'color': const Color(0xFF2EC4B6), 'rot': -0.35, 'x': -0.32, 'y': -0.02, 'label': '5'},
-    ];
-
-    return LayoutBuilder(
-      builder: (BuildContext context, BoxConstraints constraints) {
-        final double w = constraints.maxWidth;
-        final double h = constraints.maxHeight;
-
-        return Stack(
-          children: cards.map((Map<String, dynamic> c) {
-            final double cx = (w / 2) + (c['x'] as double) * w;
-            final double cy = (h / 2) + (c['y'] as double) * h;
-            final Color baseColor = c['color'] as Color;
-
-            return Positioned(
-              left: cx.clamp(0.0, max(0.0, w - 52)),
-              top: cy.clamp(0.0, max(0.0, h - 78)),
-              child: Transform.rotate(
-                angle: c['rot'] as double,
-                child: Container(
-                  width: 52,
-                  height: 78,
-                  decoration: BoxDecoration(
-                    color: baseColor.withValues(alpha: 0.35),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.white.withValues(alpha: 0.15), width: 2),
-                  ),
-                  child: Center(
-                    child: Text(
-                      c['label'] as String,
-                      style: TextStyle(
-                        color: Colors.white.withValues(alpha: 0.7),
-                        fontSize: 22,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            );
-          }).toList(),
+    return ListenableBuilder(
+      listenable: _viewModel,
+      builder: (BuildContext context, _) {
+        return AuthLayout(
+          subtitulo: _modo == 'cuenta' ? 'Inicia sesión para jugar' : 'Juega en red local sin cuenta',
+          children: _modo == 'cuenta' ? _construirModoCuenta() : _construirModoLocal(),
         );
       },
     );
+  }
+
+  List<Widget> _construirModoCuenta() {
+    return <Widget>[
+      if (_viewModel.mensajeError.isNotEmpty) CajaError(mensaje: _viewModel.mensajeError),
+      ElevatedButton.icon(
+        onPressed: _viewModel.cargando ? null : _iniciarSesionConGoogle,
+        icon: const Icon(Icons.g_mobiledata, size: 28, color: Color(0xFF4285F4)),
+        label: const Text('Continuar con Google', overflow: TextOverflow.ellipsis),
+        style: ElevatedButton.styleFrom(
+          backgroundColor: Colors.white,
+          foregroundColor: const Color(0xFF1F1F1F),
+          disabledBackgroundColor: Colors.white.withValues(alpha: 0.6),
+          minimumSize: const Size(double.infinity, 48),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          elevation: 2,
+          textStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
+        ),
+      ),
+      const SizedBox(height: 14),
+      Row(
+        children: <Widget>[
+          Expanded(child: Divider(color: Colors.white.withValues(alpha: 0.1))),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 12),
+            child: Text('o con correo', style: TextStyle(color: Color(0xFF7A7AAA), fontSize: 12)),
+          ),
+          Expanded(child: Divider(color: Colors.white.withValues(alpha: 0.1))),
+        ],
+      ),
+      const SizedBox(height: 14),
+      TextField(
+        controller: _correoController,
+        keyboardType: TextInputType.emailAddress,
+        style: const TextStyle(color: Color(0xFFF0F0F0)),
+        decoration: decoracionCampo('Correo electrónico', Icons.email_outlined, error: _errorCorreo),
+      ),
+      const SizedBox(height: 12),
+      TextField(
+        controller: _claveController,
+        obscureText: _ocultarClave,
+        style: const TextStyle(color: Color(0xFFF0F0F0)),
+        onSubmitted: (_) => _iniciarSesion(),
+        decoration: decoracionCampo(
+          'Contraseña',
+          Icons.lock_outline,
+          error: _errorClave,
+          sufijo: IconButton(
+            icon: Icon(
+              _ocultarClave ? Icons.visibility_off : Icons.visibility,
+              color: const Color(0xFF7A7AAA),
+              size: 20,
+            ),
+            onPressed: () => setState(() => _ocultarClave = !_ocultarClave),
+          ),
+        ),
+      ),
+      Align(
+        alignment: Alignment.centerRight,
+        child: TextButton(
+          onPressed: _viewModel.cargando ? null : _abrirRecuperar,
+          child: const Text('¿Olvidaste tu contraseña?', style: TextStyle(color: Color(0xFF4CC9F0), fontSize: 13)),
+        ),
+      ),
+      BotonPrincipal(texto: 'Iniciar sesión', cargando: _viewModel.cargando, onPressed: _iniciarSesion),
+      const SizedBox(height: 10),
+      Wrap(
+        alignment: WrapAlignment.center,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: <Widget>[
+          const Text('¿No tienes cuenta?', style: TextStyle(color: Color(0xFF7A7AAA), fontSize: 13)),
+          TextButton(
+            onPressed: _viewModel.cargando ? null : _abrirRegistro,
+            child: const Text(
+              'Regístrate',
+              style: TextStyle(color: Color(0xFFFFD60A), fontWeight: FontWeight.bold),
+            ),
+          ),
+        ],
+      ),
+      Row(
+        children: <Widget>[
+          Expanded(child: Divider(color: Colors.white.withValues(alpha: 0.1))),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 12),
+            child: Text('o', style: TextStyle(color: Color(0xFF7A7AAA), fontSize: 13)),
+          ),
+          Expanded(child: Divider(color: Colors.white.withValues(alpha: 0.1))),
+        ],
+      ),
+      const SizedBox(height: 12),
+      OutlinedButton.icon(
+        onPressed: _viewModel.cargando
+            ? null
+            : () {
+                _viewModel.limpiarError();
+                setState(() {
+                  _modo = 'local';
+                  _errorCorreo = null;
+                  _errorClave = null;
+                });
+              },
+        icon: const Icon(Icons.cast, size: 20),
+        label: const Text('Red local / Sin cuenta', overflow: TextOverflow.ellipsis),
+        style: OutlinedButton.styleFrom(
+          foregroundColor: const Color(0xFFF0F0F0),
+          side: BorderSide(color: Colors.white.withValues(alpha: 0.2), width: 1.5),
+          minimumSize: const Size(double.infinity, 48),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          textStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+        ),
+      ),
+    ];
+  }
+
+  List<Widget> _construirModoLocal() {
+    final bool soportaCuenta = AuthService.esPlataformaSoportada;
+    return <Widget>[
+      if (!soportaCuenta)
+        const Padding(
+          padding: EdgeInsets.only(bottom: 12),
+          child: Text(
+            'El inicio de sesión con Google y correo solo está disponible en Android e iOS. '
+            'En esta plataforma puedes jugar en modo local.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Color(0xFF7A7AAA), fontSize: 12),
+          ),
+        ),
+      TextField(
+        controller: _nombreLocalController,
+        maxLength: 16,
+        style: const TextStyle(color: Color(0xFFF0F0F0)),
+        onSubmitted: (_) => _entrarSinCuenta(),
+        decoration: decoracionCampo('Tu nombre (Ej: Jugador1)', Icons.person_outline, error: _errorNombreLocal),
+      ),
+      const SizedBox(height: 8),
+      BotonPrincipal(texto: 'Entrar al juego', cargando: false, onPressed: _entrarSinCuenta),
+      if (soportaCuenta) ...<Widget>[
+        const SizedBox(height: 8),
+        TextButton(
+          onPressed: () {
+            _viewModel.limpiarError();
+            setState(() {
+              _modo = 'cuenta';
+              _errorNombreLocal = null;
+              _nombreLocalController.clear();
+            });
+          },
+          child: const Text('← Volver', style: TextStyle(color: Color(0xFF7A7AAA))),
+        ),
+      ],
+    ];
   }
 }
