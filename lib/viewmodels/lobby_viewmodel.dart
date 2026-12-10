@@ -18,6 +18,7 @@ class LobbyViewModel extends ChangeNotifier {
   String get localIp => netService.localIp;
   bool get isHost => netService.isHost;
   bool get isConnected => netService.isConnected;
+  bool get isReconnecting => netService.isReconnecting;
   bool get isOnlineMode => netService.isOnlineMode;
   String? get onlineRoomCode => netService.onlineRoomCode;
   List<DiscoveredRoom> get onlineRooms => netService.onlineRooms;

@@ -354,6 +354,16 @@ class _Game3DTableViewState extends State<Game3DTableView> with SingleTickerProv
                   isClockwise: widget.game3DViewModel.isClockwise,
                 ),
 
+                if (widget.lobbyViewModel?.isReconnecting ?? false)
+                  const Positioned(
+                    top: 10,
+                    left: 0,
+                    right: 0,
+                    child: Center(
+                      child: _ReconnectingBanner(),
+                    ),
+                  ),
+
                 // RF-23 / RF-24 / RNF-06: calibración rápida y controles táctiles.
                 HudSensoresOverlay(
                   onCalibrar: _calibrar,
@@ -483,6 +493,44 @@ class _WildColorPickerOverlay extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _ReconnectingBanner extends StatelessWidget {
+  const _ReconnectingBanner();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+      decoration: BoxDecoration(
+        color: const Color(0xCC16163A),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFFFF9F1C)),
+      ),
+      child: const Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          SizedBox(
+            width: 14,
+            height: 14,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: Color(0xFFFFD60A),
+            ),
+          ),
+          SizedBox(width: 8),
+          Text(
+            'Reconectando...',
+            style: TextStyle(
+              color: Color(0xFFFFD60A),
+              fontWeight: FontWeight.bold,
+              fontSize: 12,
+            ),
+          ),
+        ],
       ),
     );
   }

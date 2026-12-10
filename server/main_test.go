@@ -94,6 +94,7 @@ func TestHealthzAndRooms(t *testing.T) {
 
 func TestRelayLifecycleTargetedStateAndDisconnects(t *testing.T) {
 	relay := NewRelayServer()
+	relay.HostGracePeriod = 0
 	srv := httptest.NewServer(relay.Handler())
 	defer srv.Close()
 
@@ -226,5 +227,71 @@ func TestRelayLifecycleTargetedStateAndDisconnects(t *testing.T) {
 	_ = c1.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if _, _, err := c1.ReadMessage(); err == nil {
 		t.Fatalf("expected c1 connection to close after host disconnected")
+	}
+}
+
+func TestRelayResumeAndLossyMotion(t *testing.T) {
+	relay := NewRelayServer()
+	relay.HostGracePeriod = 2 * time.Second
+	srv := httptest.NewServer(relay.Handler())
+	defer srv.Close()
+
+	hostConn, _, err := websocket.DefaultDialer.Dial(wsURL(srv.URL, "action=create&name=HostUser"), nil)
+	if err != nil {
+		t.Fatalf("host dial: %v", err)
+	}
+	defer hostConn.Close()
+	created := readUntilType(t, hostConn, "room_created")
+	code := created["roomCode"].(string)
+
+	c1, _, err := websocket.DefaultDialer.Dial(wsURL(srv.URL, "action=join&room="+code+"&name=Bob"), nil)
+	if err != nil {
+		t.Fatalf("c1 dial: %v", err)
+	}
+	defer c1.Close()
+	_ = readUntilType(t, c1, "init")
+
+	_ = hostConn.WriteJSON(map[string]any{"type": "start_game"})
+	_ = readUntilType(t, c1, "start_game")
+
+	// Client drops and resumes seamlessly
+	_ = c1.Close()
+	_ = readUntilType(t, hostConn, "client_left")
+
+	c1Resumed, _, err := websocket.DefaultDialer.Dial(wsURL(srv.URL, "action=resume&room="+code+"&playerId=player_1"), nil)
+	if err != nil {
+		t.Fatalf("c1 resume dial: %v", err)
+	}
+	defer c1Resumed.Close()
+	initMsg := readUntilType(t, c1Resumed, "init")
+	if initMsg["playerId"] != "player_1" {
+		t.Fatalf("expected player_1 on resume, got %v", initMsg["playerId"])
+	}
+	_ = readUntilType(t, c1Resumed, "start_game")
+	resumedNotice := readUntilType(t, hostConn, "client_resumed")
+	if resumedNotice["playerId"] != "player_1" {
+		t.Fatalf("expected client_resumed for player_1, got %v", resumedNotice)
+	}
+
+	// Host drops briefly and resumes within grace period without kicking c1Resumed
+	_ = hostConn.Close()
+	hostResumed, _, err := websocket.DefaultDialer.Dial(wsURL(srv.URL, "action=resume_host&room="+code), nil)
+	if err != nil {
+		t.Fatalf("host resume dial: %v", err)
+	}
+	defer hostResumed.Close()
+	resumedRoom := readUntilType(t, hostResumed, "room_resumed")
+	if resumedRoom["roomCode"] != code {
+		t.Fatalf("expected room_resumed for %s, got %v", code, resumedRoom)
+	}
+
+	// Verify enqueueLossy does not close a full buffer
+	dummy := &ClientConn{send: make(chan []byte, 1), done: make(chan struct{})}
+	dummy.enqueueLossy([]byte("first"))
+	dummy.enqueueLossy([]byte("dropped"))
+	select {
+	case <-dummy.done:
+		t.Fatalf("enqueueLossy must not close ClientConn on full channel")
+	default:
 	}
 }

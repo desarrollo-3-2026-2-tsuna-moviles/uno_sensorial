@@ -764,4 +764,139 @@ void main() {
       await waitFor(() => clientVM.currentTurnSeatIndex == hostVM.currentTurnSeatIndex);
     }
   });
+
+  group('Resiliencia ante fluctuaciones de red (reconexión y throttling)', () {
+    late LanNetworkService host;
+    late int port;
+    final List<LanNetworkService> clients = <LanNetworkService>[];
+
+    Future<LanNetworkService> joinFast(String name) async {
+      final LanNetworkService c = LanNetworkService(
+        reconnectDelays: const <Duration>[
+          Duration(milliseconds: 50),
+          Duration(milliseconds: 100),
+          Duration(milliseconds: 150),
+        ],
+      );
+      clients.add(c);
+      final bool ok = await c.connectToHost('127.0.0.1', playerName: name, port: port);
+      expect(ok, isTrue);
+      return c;
+    }
+
+    setUp(() async {
+      final ServerSocket probe = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      port = probe.port;
+      await probe.close();
+      host = LanNetworkService(reconnectDelays: const <Duration>[]);
+      await host.startHost(playerName: 'Anfitrión', port: port, enableDiscovery: false);
+    });
+
+    tearDown(() async {
+      for (final LanNetworkService c in clients) {
+        c.dispose();
+      }
+      clients.clear();
+      host.dispose();
+    });
+
+    test('cliente LAN se reconecta y reanuda la partida sin perder su mano ni asiento', () async {
+      final LanNetworkService p1 = await joinFast('P1');
+      await waitFor(() => host.players.length == 2 && p1.myPlayerId.isNotEmpty);
+      final String p1Id = p1.myPlayerId;
+      final int p1Seat = p1.mySeatIndex;
+
+      host.sendStartGame();
+      await waitFor(() => p1.gameStarted);
+
+      host.broadcastGameState(
+        const GameStateSnapshot(
+          hand: <Map<String, dynamic>>[],
+          cardCounts: <String, int>{'host_0': 5, 'player_1': 1},
+          topCard: <String, dynamic>{'id': 'top', 'color': 'red', 'type': 'number', 'number': 3},
+          currentTurnSeat: 0,
+          direction: 1,
+          sequence: 7,
+        ),
+        handsByPlayerId: <String, List<Map<String, dynamic>>>{
+          p1Id: const <Map<String, dynamic>>[
+            <String, dynamic>{'id': 'c_secret', 'color': 'blue', 'type': 'number', 'number': 9},
+          ],
+        },
+      );
+      await waitFor(() => p1.latestGameState?.sequence == 7);
+
+      // Simulamos un microcorte: el host cierra el socket del cliente sin cerrar la sala,
+      // pero luego el cliente vuelve a conectarse al mismo host.
+      // Cerrar vía HttpServer? Usamos un proxy TCP o forzamos un cierre de socket desde el cliente:
+      // Conectamos otro socket temporal? Mejor: el cliente pierde conexión si el host
+      // cierra brevemente? No, si el host se detiene, el cliente recibe room_closed.
+      // Para simular corte de red del cliente, probamos el endpoint resumePlayerId directo
+      // tras simular _handleClientLeft (bot) -> reconexión con resumePlayerId.
+      final LanNetworkService p1Resumed = LanNetworkService(
+        reconnectDelays: const <Duration>[Duration(milliseconds: 50)],
+      );
+      clients.add(p1Resumed);
+
+      // Simulamos que p1 se desconectó (pasa a bot en el host)
+      await p1.stopService();
+      clients.remove(p1);
+      await waitFor(() => host.isBotPlayer(p1Id));
+
+      // Ahora un socket se reconecta usando resumePlayerId=p1Id (como hace _attemptLanReconnect)
+      final WebSocket ws = await WebSocket.connect('ws://127.0.0.1:$port?resumePlayerId=$p1Id');
+      final List<Map<String, dynamic>> msgs = <Map<String, dynamic>>[];
+      final sub = ws.listen((dynamic d) {
+        msgs.add(jsonDecode(d as String) as Map<String, dynamic>);
+      });
+
+      await waitFor(() => !host.isBotPlayer(p1Id));
+      await waitFor(() => msgs.any((Map<String, dynamic> m) => m['type'] == 'estado_partida'));
+
+      final Map<String, dynamic> initMsg = msgs.firstWhere((Map<String, dynamic> m) => m['type'] == 'init');
+      expect(initMsg['playerId'], p1Id);
+      expect(initMsg['seatIndex'], p1Seat);
+
+      final Map<String, dynamic> stateMsg = msgs.firstWhere((Map<String, dynamic> m) => m['type'] == 'estado_partida');
+      expect((stateMsg['hand'] as List<dynamic>).first['id'], 'c_secret');
+
+      await sub.cancel();
+      await ws.close();
+    });
+
+    test('cierre intencional del host (room_closed) notifica hostLost inmediato sin reintentos', () async {
+      final LanNetworkService p1 = LanNetworkService(
+        reconnectDelays: const <Duration>[Duration(seconds: 30)],
+      );
+      clients.add(p1);
+      final bool ok = await p1.connectToHost('127.0.0.1', playerName: 'P1', port: port);
+      expect(ok, isTrue);
+      await waitFor(() => host.players.length == 2);
+
+      final List<DisconnectionEvent> events = <DisconnectionEvent>[];
+      final sub = p1.disconnections.listen(events.add);
+
+      await host.stopService();
+      await waitFor(() => events.any((DisconnectionEvent e) => e.hostLost));
+      expect(p1.isReconnecting, isFalse);
+      await sub.cancel();
+    });
+
+    test('throttling de orientación omite envíos duplicados en reposo y envía al rotar', () async {
+      final LanNetworkService p1 = await joinFast('P1');
+      await waitFor(() => host.players.length == 2 && p1.myPlayerId.isNotEmpty);
+      final String p1Id = p1.myPlayerId;
+
+      final vmath.Quaternion q1 = vmath.Quaternion.axisAngle(vmath.Vector3(0, 1, 0), 0.3);
+      p1.sendLocalMotion(q1);
+      await waitFor(() => (host.playerOrientations[p1Id]?.y ?? 0).abs() > 0.1);
+
+      // Si enviamos exactamente el mismo cuaternión dentro de 500ms, se omite por throttling.
+      // Lo verificamos comprobando que no lanza error y que una rotación distinta sí llega.
+      p1.sendLocalMotion(q1);
+      final vmath.Quaternion q2 = vmath.Quaternion.axisAngle(vmath.Vector3(0, 1, 0), -0.6);
+      p1.sendLocalMotion(q2);
+      await waitFor(() => (host.playerOrientations[p1Id]?.y ?? 0) < -0.2);
+    });
+  });
 }

@@ -22,6 +22,14 @@
           }
         },
         {
+          "client_id": "833561268216-hv17ftlu14md21fks9lap11j28652hn6.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.tsuna2001.uno_game",
+            "certificate_hash": "e4db5d9d2c5975ccd61ba08c0874b9ffdc5d4d5e"
+          }
+        },
+        {
           "client_id": "833561268216-6ms9qv9j0vi8jrerr2jgc23nm49rll69.apps.googleusercontent.com",
           "client_type": 3
         }

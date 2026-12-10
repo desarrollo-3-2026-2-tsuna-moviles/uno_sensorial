@@ -268,7 +268,16 @@ class LanNetworkService extends ChangeNotifier {
 
   /// RF-31: cada cuánto se envía un ping por el WebSocket. Si no llega respuesta,
   /// el socket se cierra solo y se detecta la desconexión (p. ej. el celular perdió el Wi-Fi).
-  static const Duration heartbeatInterval = Duration(seconds: 2);
+  static const Duration heartbeatInterval = Duration(seconds: 10);
+
+  /// Retrasos progresivos para reconexión automática ante microcortes de red.
+  static const List<Duration> defaultReconnectDelays = <Duration>[
+    Duration(milliseconds: 500),
+    Duration(seconds: 1),
+    Duration(seconds: 2),
+    Duration(seconds: 3),
+    Duration(seconds: 4),
+  ];
 
   /// RF-31: tiempo que espera un bot antes de jugar su turno (para que se vea la jugada).
   static const Duration botTurnDelay = Duration(milliseconds: 1200);
@@ -334,6 +343,17 @@ class LanNetworkService extends ChangeNotifier {
 
   bool _disposed = false;
 
+  final List<Duration> _reconnectDelays;
+  bool _isReconnecting = false;
+  int _reconnectGeneration = 0;
+  bool _roomClosedByHost = false;
+  String? _lastHostIp;
+  int _lastHostPort = defaultPort;
+  String _lastPlayerName = 'Jugador';
+  String _lastOnlineServerUrl = defaultOnlineServerUrl;
+  vmath.Quaternion? _lastSentMotion;
+  DateTime? _lastMotionSentAt;
+
   String _localIp = 'Obteniendo IP...';
   bool _isHost = false;
   bool _isConnected = false;
@@ -347,6 +367,7 @@ class LanNetworkService extends ChangeNotifier {
   String get localIp => _localIp;
   bool get isHost => _isHost;
   bool get isConnected => _isConnected;
+  bool get isReconnecting => _isReconnecting;
   bool get isOnlineMode => _isOnlineMode;
   String? get onlineRoomCode => _onlineRoomCode;
   List<DiscoveredRoom> get onlineRooms => List<DiscoveredRoom>.unmodifiable(_onlineRooms);
@@ -376,7 +397,8 @@ class LanNetworkService extends ChangeNotifier {
     return false;
   }
 
-  LanNetworkService() {
+  LanNetworkService({List<Duration>? reconnectDelays})
+      : _reconnectDelays = reconnectDelays ?? defaultReconnectDelays {
     fetchLocalIp();
   }
 
@@ -458,8 +480,9 @@ class LanNetworkService extends ChangeNotifier {
 
       _server!.listen((HttpRequest request) async {
         if (WebSocketTransformer.isUpgradeRequest(request)) {
+          final String? resumeId = request.uri.queryParameters['resumePlayerId'];
           final WebSocket socket = await WebSocketTransformer.upgrade(request);
-          _handleNewClientConnection(socket);
+          _handleNewClientConnection(socket, resumePlayerId: resumeId);
         } else if (request.uri.path == '/room-info' && !_gameStarted) {
           request.response.statusCode = HttpStatus.ok;
           request.response.headers.contentType = ContentType.json;
@@ -769,7 +792,65 @@ class LanNetworkService extends ChangeNotifier {
     );
   }
 
-  void _handleNewClientConnection(WebSocket socket) {
+  void _handleNewClientConnection(WebSocket socket, {String? resumePlayerId}) {
+    if (resumePlayerId != null && resumePlayerId.isNotEmpty && resumePlayerId != 'host_0') {
+      PlayerInfo? existing;
+      for (final PlayerInfo p in _players) {
+        if (p.id == resumePlayerId) {
+          existing = p;
+          break;
+        }
+      }
+      if (existing != null) {
+        final WebSocket? oldSocket = _hostSockets.remove(resumePlayerId);
+        if (oldSocket != null && oldSocket != socket) {
+          unawaited(oldSocket.close().catchError((_) {}));
+        }
+        _hostSockets[resumePlayerId] = socket;
+        socket.pingInterval = heartbeatInterval;
+        existing.isBot = false;
+        if (_latestGameState?.currentTurnSeat == existing.seatIndex) {
+          _botTurnTimer?.cancel();
+          _botTurnTimer = null;
+        }
+
+        final Map<String, dynamic> initPayload = <String, dynamic>{
+          'type': 'init',
+          'playerId': resumePlayerId,
+          'seatIndex': existing.seatIndex,
+          'players': _players.map((PlayerInfo p) => p.toJson()).toList(),
+        };
+        try {
+          socket.add(jsonEncode(initPayload));
+          if (_gameStarted) {
+            socket.add(jsonEncode(<String, dynamic>{'type': 'start_game'}));
+            final GameStateSnapshot? state = _latestGameState;
+            if (state != null) {
+              final List<Map<String, dynamic>>? clientHand = _lastHandsByPlayerId?[resumePlayerId];
+              final GameStateSnapshot clientState =
+                  clientHand != null ? state.copyWithHand(clientHand) : state;
+              socket.add(jsonEncode(clientState.toJson()));
+            }
+          }
+        } catch (_) {}
+
+        _broadcastRoomState();
+        socket.listen(
+          (dynamic data) {
+            _processReceivedMessage(data as String, fromClientId: resumePlayerId);
+          },
+          onDone: () {
+            if (_hostSockets[resumePlayerId] != socket) return;
+            _hostSockets.remove(resumePlayerId);
+            _handleClientLeft(resumePlayerId);
+          },
+          onError: (_) {},
+        );
+        notifyListeners();
+        return;
+      }
+    }
+
     // El asiento es el primer índice libre; el id es único aunque otros jugadores hayan salido.
     final Set<int> takenSeats = _players.map((PlayerInfo p) => p.seatIndex).toSet();
     int newSeatIndex = 1;
@@ -881,8 +962,13 @@ class LanNetworkService extends ChangeNotifier {
       await stopService();
 
       _isHost = false;
+      _lastHostIp = hostIp;
+      _lastHostPort = port;
+      _lastPlayerName = playerName;
+      _roomClosedByHost = false;
+
       final String wsUrl = 'ws://$hostIp:$port';
-      final WebSocket socket = await WebSocket.connect(wsUrl).timeout(const Duration(seconds: 5));
+      final WebSocket socket = await WebSocket.connect(wsUrl).timeout(const Duration(seconds: 8));
       socket.pingInterval = heartbeatInterval; // RF-31
       _clientSocket = socket;
 
@@ -895,29 +981,7 @@ class LanNetworkService extends ChangeNotifier {
       };
       _clientSocket!.add(jsonEncode(joinPayload));
 
-      socket.listen(
-        (dynamic data) {
-          _processReceivedMessage(data as String);
-        },
-        onDone: () {
-          // Si stopService ya soltó este socket, la salida fue voluntaria: no hay alerta.
-          if (_clientSocket != socket) return;
-          _clientSocket = null;
-          _isConnected = false;
-          _gameStarted = false;
-          stopMotionSync();
-          // RF-31: se cayó el anfitrión (o el Wi-Fi de este celular).
-          _emitDisconnection(DisconnectionEvent(
-            playerId: _players.isNotEmpty ? _players.first.id : 'host_0',
-            playerName: _players.isNotEmpty ? _players.first.name : 'Anfitrión',
-            hostLost: true,
-          ));
-          notifyListeners();
-        },
-        onError: (dynamic error) {
-          // onDone se dispara después y avisa la desconexión.
-        },
-      );
+      _attachLanClientSocket(socket);
 
       notifyListeners();
       return true;
@@ -927,6 +991,90 @@ class LanNetworkService extends ChangeNotifier {
       notifyListeners();
       return false;
     }
+  }
+
+  void _attachLanClientSocket(WebSocket socket) {
+    socket.listen(
+      (dynamic data) {
+        _processReceivedMessage(data as String);
+      },
+      onDone: () {
+        // Si stopService o un reconnect ya soltó este socket, no se hace nada.
+        if (_clientSocket != socket) return;
+        _clientSocket = null;
+        if (!_roomClosedByHost && !_disposed && _lastHostIp != null && _reconnectDelays.isNotEmpty) {
+          unawaited(_attemptLanReconnect(_reconnectGeneration));
+          return;
+        }
+        _isConnected = false;
+        _gameStarted = false;
+        stopMotionSync();
+        // RF-31: se cayó el anfitrión (o el Wi-Fi de este celular).
+        _emitDisconnection(DisconnectionEvent(
+          playerId: _players.isNotEmpty ? _players.first.id : 'host_0',
+          playerName: _players.isNotEmpty ? _players.first.name : 'Anfitrión',
+          hostLost: true,
+        ));
+        notifyListeners();
+      },
+      onError: (dynamic error) {
+        // onDone se dispara después y avisa la desconexión.
+      },
+    );
+  }
+
+  Future<void> _attemptLanReconnect(int gen) async {
+    _isReconnecting = true;
+    notifyListeners();
+
+    for (final Duration delay in _reconnectDelays) {
+      await Future<void>.delayed(delay);
+      if (_disposed || gen != _reconnectGeneration) return;
+      final String? hostIp = _lastHostIp;
+      if (hostIp == null) break;
+
+      try {
+        final String query = _myPlayerId.isNotEmpty
+            ? '?resumePlayerId=${Uri.encodeQueryComponent(_myPlayerId)}'
+            : '';
+        final String wsUrl = 'ws://$hostIp:$_lastHostPort$query';
+        final WebSocket socket = await WebSocket.connect(wsUrl).timeout(const Duration(seconds: 5));
+        if (_disposed || gen != _reconnectGeneration) {
+          unawaited(socket.close().catchError((_) {}));
+          return;
+        }
+        socket.pingInterval = heartbeatInterval;
+        _clientSocket = socket;
+        _isConnected = true;
+        _isReconnecting = false;
+        _roomClosedByHost = false;
+
+        if (_myPlayerId.isEmpty) {
+          socket.add(jsonEncode(<String, dynamic>{
+            'type': 'join',
+            'name': _lastPlayerName,
+          }));
+        }
+
+        _attachLanClientSocket(socket);
+        notifyListeners();
+        return;
+      } catch (e) {
+        debugPrint('Reintento LAN fallido ($hostIp:$_lastHostPort): $e');
+      }
+    }
+
+    if (_disposed || gen != _reconnectGeneration) return;
+    _isReconnecting = false;
+    _isConnected = false;
+    _gameStarted = false;
+    stopMotionSync();
+    _emitDisconnection(DisconnectionEvent(
+      playerId: _players.isNotEmpty ? _players.first.id : 'host_0',
+      playerName: _players.isNotEmpty ? _players.first.name : 'Anfitrión',
+      hostLost: true,
+    ));
+    notifyListeners();
   }
 
   static Uri _buildWsUri(String serverUrl, String path, Map<String, String> query) {
@@ -963,80 +1111,17 @@ class LanNetworkService extends ChangeNotifier {
         query['roomCode'] = roomCode.trim().toUpperCase();
       }
 
+      _lastOnlineServerUrl = serverUrl;
+      _lastPlayerName = playerName;
+
       final Uri wsUri = _buildWsUri(serverUrl, '/ws', query);
       final WebSocket socket =
-          await WebSocket.connect(wsUri.toString()).timeout(const Duration(seconds: 5));
+          await WebSocket.connect(wsUri.toString()).timeout(const Duration(seconds: 8));
       socket.pingInterval = heartbeatInterval;
       _onlineHostSocket = socket;
 
       final Completer<String?> createdCompleter = Completer<String?>();
-
-      socket.listen(
-        (dynamic data) {
-          try {
-            final Object? decoded = jsonDecode(data as String);
-            if (decoded is! Map<String, dynamic>) return;
-            final Object? type = decoded['type'];
-            if (type is! String) return;
-
-            if (type == 'room_created' && !createdCompleter.isCompleted) {
-              final Object? code = decoded['roomCode'];
-              if (code is! String || code.isEmpty) {
-                createdCompleter.complete(null);
-                return;
-              }
-              _isHost = true;
-              _isOnlineMode = true;
-              _isConnected = true;
-              _myPlayerId = decoded['playerId'] is String
-                  ? decoded['playerId'] as String
-                  : 'host_0';
-              _mySeatIndex = decoded['seatIndex'] is int ? decoded['seatIndex'] as int : 0;
-              _onlineRoomCode = code;
-              _playerOrientations[_myPlayerId] = vmath.Quaternion.identity();
-              if (decoded['players'] is List<dynamic>) {
-                _updatePlayersFromList(decoded['players'] as List<dynamic>);
-              }
-              notifyListeners();
-              createdCompleter.complete(code);
-              return;
-            }
-
-            if (type == 'error' && !createdCompleter.isCompleted) {
-              createdCompleter.complete(null);
-              return;
-            }
-
-            _handleOnlineHostMessage(type, decoded);
-          } catch (e) {
-            debugPrint('Error procesando mensaje del servidor online (host): $e');
-          }
-        },
-        onDone: () {
-          if (!createdCompleter.isCompleted) {
-            createdCompleter.complete(null);
-          }
-          if (_onlineHostSocket != socket) return;
-          _onlineHostSocket = null;
-          _isHost = false;
-          _isOnlineMode = false;
-          _isConnected = false;
-          _gameStarted = false;
-          _onlineRoomCode = null;
-          stopMotionSync();
-          _emitDisconnection(const DisconnectionEvent(
-            playerId: 'server',
-            playerName: 'Servidor',
-            hostLost: true,
-          ));
-          notifyListeners();
-        },
-        onError: (_) {
-          if (!createdCompleter.isCompleted) {
-            createdCompleter.complete(null);
-          }
-        },
-      );
+      _attachOnlineHostSocket(socket, createdCompleter: createdCompleter);
 
       final String? assignedCode = await createdCompleter.future.timeout(
         const Duration(seconds: 5),
@@ -1054,11 +1139,206 @@ class LanNetworkService extends ChangeNotifier {
     }
   }
 
+  void _attachOnlineHostSocket(
+    WebSocket socket, {
+    Completer<String?>? createdCompleter,
+    Completer<bool>? resumedCompleter,
+  }) {
+    socket.listen(
+      (dynamic data) {
+        try {
+          final Object? decoded = jsonDecode(data as String);
+          if (decoded is! Map<String, dynamic>) return;
+          final Object? type = decoded['type'];
+          if (type is! String) return;
+
+          if (type == 'room_created' && createdCompleter != null && !createdCompleter.isCompleted) {
+            final Object? code = decoded['roomCode'];
+            if (code is! String || code.isEmpty) {
+              createdCompleter.complete(null);
+              return;
+            }
+            _isHost = true;
+            _isOnlineMode = true;
+            _isConnected = true;
+            _myPlayerId = decoded['playerId'] is String
+                ? decoded['playerId'] as String
+                : 'host_0';
+            _mySeatIndex = decoded['seatIndex'] is int ? decoded['seatIndex'] as int : 0;
+            _onlineRoomCode = code;
+            _playerOrientations[_myPlayerId] = vmath.Quaternion.identity();
+            if (decoded['players'] is List<dynamic>) {
+              _updatePlayersFromList(decoded['players'] as List<dynamic>);
+            }
+            notifyListeners();
+            createdCompleter.complete(code);
+            return;
+          }
+
+          if (type == 'room_resumed' && resumedCompleter != null && !resumedCompleter.isCompleted) {
+            if (decoded['players'] is List<dynamic>) {
+              _updatePlayersFromList(decoded['players'] as List<dynamic>);
+            }
+            resumedCompleter.complete(true);
+            return;
+          }
+
+          if (type == 'error') {
+            if (createdCompleter != null && !createdCompleter.isCompleted) {
+              createdCompleter.complete(null);
+              return;
+            }
+            if (resumedCompleter != null && !resumedCompleter.isCompleted) {
+              resumedCompleter.complete(false);
+              return;
+            }
+          }
+
+          _handleOnlineHostMessage(type, decoded);
+        } catch (e) {
+          debugPrint('Error procesando mensaje del servidor online (host): $e');
+        }
+      },
+      onDone: () {
+        if (createdCompleter != null && !createdCompleter.isCompleted) {
+          createdCompleter.complete(null);
+        }
+        if (resumedCompleter != null && !resumedCompleter.isCompleted) {
+          resumedCompleter.complete(false);
+        }
+        if (_onlineHostSocket != socket) return;
+        _onlineHostSocket = null;
+        final String? code = _onlineRoomCode;
+        if (!_disposed && code != null && _reconnectDelays.isNotEmpty) {
+          unawaited(_attemptOnlineHostReconnect(_reconnectGeneration, code));
+          return;
+        }
+        _isHost = false;
+        _isOnlineMode = false;
+        _isConnected = false;
+        _gameStarted = false;
+        _onlineRoomCode = null;
+        stopMotionSync();
+        _emitDisconnection(const DisconnectionEvent(
+          playerId: 'server',
+          playerName: 'Servidor',
+          hostLost: true,
+        ));
+        notifyListeners();
+      },
+      onError: (_) {
+        if (createdCompleter != null && !createdCompleter.isCompleted) {
+          createdCompleter.complete(null);
+        }
+        if (resumedCompleter != null && !resumedCompleter.isCompleted) {
+          resumedCompleter.complete(false);
+        }
+      },
+    );
+  }
+
+  Future<void> _attemptOnlineHostReconnect(int gen, String roomCode) async {
+    _isReconnecting = true;
+    notifyListeners();
+
+    for (final Duration delay in _reconnectDelays) {
+      await Future<void>.delayed(delay);
+      if (_disposed || gen != _reconnectGeneration) return;
+
+      WebSocket? socket;
+      try {
+        final Uri wsUri = _buildWsUri(_lastOnlineServerUrl, '/ws', <String, String>{
+          'action': 'resume_host',
+          'room': roomCode,
+        });
+        socket = await WebSocket.connect(wsUri.toString()).timeout(const Duration(seconds: 5));
+        if (_disposed || gen != _reconnectGeneration) {
+          unawaited(socket.close().catchError((_) {}));
+          return;
+        }
+        socket.pingInterval = heartbeatInterval;
+        _onlineHostSocket = socket;
+
+        final Completer<bool> resumedCompleter = Completer<bool>();
+        _attachOnlineHostSocket(socket, resumedCompleter: resumedCompleter);
+        final bool ok = await resumedCompleter.future.timeout(
+          const Duration(seconds: 5),
+          onTimeout: () => false,
+        );
+        if (_disposed || gen != _reconnectGeneration) {
+          if (_onlineHostSocket == socket) _onlineHostSocket = null;
+          unawaited(socket.close().catchError((_) {}));
+          return;
+        }
+        if (ok) {
+          _isReconnecting = false;
+          _isConnected = true;
+          _isHost = true;
+          _isOnlineMode = true;
+          notifyListeners();
+          return;
+        }
+        // El servidor rechazó la reanudación (p. ej. la sala expiró).
+        if (_onlineHostSocket == socket) _onlineHostSocket = null;
+        unawaited(socket.close().catchError((_) {}));
+        break;
+      } catch (e) {
+        debugPrint('Reintento host online fallido ($roomCode): $e');
+        if (socket != null && _onlineHostSocket == socket) {
+          _onlineHostSocket = null;
+        }
+      }
+    }
+
+    if (_disposed || gen != _reconnectGeneration) return;
+    _isReconnecting = false;
+    _isHost = false;
+    _isOnlineMode = false;
+    _isConnected = false;
+    _gameStarted = false;
+    _onlineRoomCode = null;
+    stopMotionSync();
+    _emitDisconnection(const DisconnectionEvent(
+      playerId: 'server',
+      playerName: 'Servidor',
+      hostLost: true,
+    ));
+    notifyListeners();
+  }
+
   void _handleOnlineHostMessage(String type, Map<String, dynamic> msg) {
     if (type == 'room_state') {
       if (msg['players'] is List<dynamic>) {
         _updatePlayersFromList(msg['players'] as List<dynamic>);
       }
+      return;
+    }
+
+    if (type == 'client_resumed') {
+      final Object? id = msg['playerId'];
+      if (id is! String) return;
+      for (final PlayerInfo p in _players) {
+        if (p.id == id) {
+          p.isBot = false;
+          if (_latestGameState?.currentTurnSeat == p.seatIndex) {
+            _botTurnTimer?.cancel();
+            _botTurnTimer = null;
+          }
+          break;
+        }
+      }
+      _broadcastRoomState();
+      final GameStateSnapshot? state = _latestGameState;
+      if (state != null) {
+        final List<Map<String, dynamic>>? clientHand = _lastHandsByPlayerId?[id];
+        final GameStateSnapshot clientState =
+            clientHand != null ? state.copyWithHand(clientHand) : state;
+        final Map<String, dynamic> payload = clientState.toJson()..['targetPlayerId'] = id;
+        try {
+          _onlineHostSocket?.add(jsonEncode(payload));
+        } catch (_) {}
+      }
+      notifyListeners();
       return;
     }
 
@@ -1141,70 +1421,25 @@ class LanNetworkService extends ChangeNotifier {
       await stopService();
 
       _isHost = false;
+      _lastOnlineServerUrl = serverUrl;
+      _lastPlayerName = playerName;
+      _roomClosedByHost = false;
+
       final Uri wsUri = _buildWsUri(serverUrl, '/ws', <String, String>{
         'action': 'join',
         'room': normalizedCode,
         'name': playerName,
       });
       final WebSocket socket =
-          await WebSocket.connect(wsUri.toString()).timeout(const Duration(seconds: 5));
+          await WebSocket.connect(wsUri.toString()).timeout(const Duration(seconds: 8));
       socket.pingInterval = heartbeatInterval;
       _clientSocket = socket;
 
       final Completer<bool> initCompleter = Completer<bool>();
-
-      socket.listen(
-        (dynamic data) {
-          try {
-            final Object? decoded = jsonDecode(data as String);
-            if (decoded is! Map<String, dynamic>) return;
-            final Object? type = decoded['type'];
-            if (type is! String) return;
-
-            if (type == 'error' && !initCompleter.isCompleted) {
-              initCompleter.complete(false);
-              return;
-            }
-            if (type == 'init' && !initCompleter.isCompleted) {
-              _isOnlineMode = true;
-              _isConnected = true;
-              _onlineRoomCode = normalizedCode;
-              _handleMessageFromHost(type, decoded);
-              initCompleter.complete(true);
-              return;
-            }
-            _handleMessageFromHost(type, decoded);
-          } catch (e) {
-            debugPrint('Error procesando mensaje del servidor online (cliente): $e');
-          }
-        },
-        onDone: () {
-          if (!initCompleter.isCompleted) {
-            initCompleter.complete(false);
-          }
-          if (_clientSocket != socket) return;
-          _clientSocket = null;
-          _isConnected = false;
-          _isOnlineMode = false;
-          _onlineRoomCode = null;
-          _gameStarted = false;
-          stopMotionSync();
-          _emitDisconnection(DisconnectionEvent(
-            playerId: _players.isNotEmpty ? _players.first.id : 'host_0',
-            playerName: _players.isNotEmpty ? _players.first.name : 'Anfitrión',
-            hostLost: true,
-          ));
-          notifyListeners();
-        },
-        onError: (_) {
-          if (!initCompleter.isCompleted) {
-            initCompleter.complete(false);
-          }
-        },
-      );
+      _attachOnlineClientSocket(socket, normalizedCode, initCompleter: initCompleter);
 
       final bool ok = await initCompleter.future.timeout(
-        const Duration(seconds: 5),
+        const Duration(seconds: 8),
         onTimeout: () => false,
       );
       if (!ok) {
@@ -1218,6 +1453,139 @@ class LanNetworkService extends ChangeNotifier {
       await stopService();
       return false;
     }
+  }
+
+  void _attachOnlineClientSocket(
+    WebSocket socket,
+    String roomCode, {
+    Completer<bool>? initCompleter,
+  }) {
+    socket.listen(
+      (dynamic data) {
+        try {
+          final Object? decoded = jsonDecode(data as String);
+          if (decoded is! Map<String, dynamic>) return;
+          final Object? type = decoded['type'];
+          if (type is! String) return;
+
+          if (type == 'error' && initCompleter != null && !initCompleter.isCompleted) {
+            initCompleter.complete(false);
+            return;
+          }
+          if (type == 'init' && initCompleter != null && !initCompleter.isCompleted) {
+            _isOnlineMode = true;
+            _isConnected = true;
+            _onlineRoomCode = roomCode;
+            _handleMessageFromHost(type, decoded);
+            initCompleter.complete(true);
+            return;
+          }
+          _handleMessageFromHost(type, decoded);
+        } catch (e) {
+          debugPrint('Error procesando mensaje del servidor online (cliente): $e');
+        }
+      },
+      onDone: () {
+        if (initCompleter != null && !initCompleter.isCompleted) {
+          initCompleter.complete(false);
+        }
+        if (_clientSocket != socket) return;
+        _clientSocket = null;
+        if (!_roomClosedByHost &&
+            !_disposed &&
+            _onlineRoomCode != null &&
+            _myPlayerId.isNotEmpty &&
+            _reconnectDelays.isNotEmpty) {
+          unawaited(_attemptOnlineClientReconnect(_reconnectGeneration, _onlineRoomCode!, _myPlayerId));
+          return;
+        }
+        _isConnected = false;
+        _isOnlineMode = false;
+        _onlineRoomCode = null;
+        _gameStarted = false;
+        stopMotionSync();
+        _emitDisconnection(DisconnectionEvent(
+          playerId: _players.isNotEmpty ? _players.first.id : 'host_0',
+          playerName: _players.isNotEmpty ? _players.first.name : 'Anfitrión',
+          hostLost: true,
+        ));
+        notifyListeners();
+      },
+      onError: (_) {
+        if (initCompleter != null && !initCompleter.isCompleted) {
+          initCompleter.complete(false);
+        }
+      },
+    );
+  }
+
+  Future<void> _attemptOnlineClientReconnect(int gen, String roomCode, String playerId) async {
+    _isReconnecting = true;
+    notifyListeners();
+
+    for (final Duration delay in _reconnectDelays) {
+      await Future<void>.delayed(delay);
+      if (_disposed || gen != _reconnectGeneration) return;
+
+      WebSocket? socket;
+      try {
+        final Uri wsUri = _buildWsUri(_lastOnlineServerUrl, '/ws', <String, String>{
+          'action': 'resume',
+          'room': roomCode,
+          'playerId': playerId,
+          'name': _lastPlayerName,
+        });
+        socket = await WebSocket.connect(wsUri.toString()).timeout(const Duration(seconds: 5));
+        if (_disposed || gen != _reconnectGeneration) {
+          unawaited(socket.close().catchError((_) {}));
+          return;
+        }
+        socket.pingInterval = heartbeatInterval;
+        _clientSocket = socket;
+
+        final Completer<bool> initCompleter = Completer<bool>();
+        _attachOnlineClientSocket(socket, roomCode, initCompleter: initCompleter);
+        final bool ok = await initCompleter.future.timeout(
+          const Duration(seconds: 5),
+          onTimeout: () => false,
+        );
+        if (_disposed || gen != _reconnectGeneration) {
+          if (_clientSocket == socket) _clientSocket = null;
+          unawaited(socket.close().catchError((_) {}));
+          return;
+        }
+        if (ok) {
+          _isReconnecting = false;
+          _isConnected = true;
+          _roomClosedByHost = false;
+          notifyListeners();
+          return;
+        }
+        // El servidor rechazó la reanudación (sala cerrada o expirada).
+        if (_clientSocket == socket) _clientSocket = null;
+        unawaited(socket.close().catchError((_) {}));
+        break;
+      } catch (e) {
+        debugPrint('Reintento cliente online fallido ($roomCode): $e');
+        if (socket != null && _clientSocket == socket) {
+          _clientSocket = null;
+        }
+      }
+    }
+
+    if (_disposed || gen != _reconnectGeneration) return;
+    _isReconnecting = false;
+    _isConnected = false;
+    _isOnlineMode = false;
+    _onlineRoomCode = null;
+    _gameStarted = false;
+    stopMotionSync();
+    _emitDisconnection(DisconnectionEvent(
+      playerId: _players.isNotEmpty ? _players.first.id : 'host_0',
+      playerName: _players.isNotEmpty ? _players.first.name : 'Anfitrión',
+      hostLost: true,
+    ));
+    notifyListeners();
   }
 
   /// Consulta las salas abiertas disponibles en el servidor relay online.
@@ -1378,6 +1746,8 @@ class LanNetworkService extends ChangeNotifier {
         replacedByBot: replacedByBot,
       ));
       notifyListeners();
+    } else if (type == 'room_closed') {
+      _roomClosedByHost = true;
     } else if (type == 'start_game') {
       _gameStarted = true;
       notifyListeners();
@@ -1468,12 +1838,25 @@ class LanNetworkService extends ChangeNotifier {
 
     _playerOrientations[_myPlayerId] = q;
 
+    final DateTime now = DateTime.now();
+    final vmath.Quaternion? prev = _lastSentMotion;
+    if (prev != null && _lastMotionSentAt != null) {
+      final double dot = q.x * prev.x + q.y * prev.y + q.z * prev.z + q.w * prev.w;
+      if (dot.abs() > 0.9998 && now.difference(_lastMotionSentAt!).inMilliseconds < 500) {
+        return;
+      }
+    }
+    _lastSentMotion = q.clone();
+    _lastMotionSentAt = now;
+
     final String jsonStr = jsonEncode(_motionPayload(_myPlayerId, q));
 
     if (_isHost) {
       _broadcastToClients(jsonStr);
     } else {
-      _clientSocket?.add(jsonStr);
+      try {
+        _clientSocket?.add(jsonStr);
+      } catch (_) {}
     }
   }
 
@@ -1497,7 +1880,9 @@ class LanNetworkService extends ChangeNotifier {
     }
 
     final Map<String, dynamic> msg = Map<String, dynamic>.from(payload)..['type'] = type;
-    _clientSocket?.add(jsonEncode(msg));
+    try {
+      _clientSocket?.add(jsonEncode(msg));
+    } catch (_) {}
   }
 
   /// RF-29: El host difunde el estado autoritativo de la partida a cada cliente
@@ -1657,7 +2042,9 @@ class LanNetworkService extends ChangeNotifier {
       _broadcastRoomState();
       notifyListeners();
     } else if (_clientSocket != null) {
-      _clientSocket!.add(jsonEncode(<String, dynamic>{'type': 'ready', 'isReady': ready}));
+      try {
+        _clientSocket!.add(jsonEncode(<String, dynamic>{'type': 'ready', 'isReady': ready}));
+      } catch (_) {}
     }
   }
 
@@ -1677,10 +2064,12 @@ class LanNetworkService extends ChangeNotifier {
       }));
       notifyListeners();
     } else if (_clientSocket != null) {
-      _clientSocket!.add(jsonEncode(<String, dynamic>{
-        'type': 'hand_reveal',
-        'cards': serialized,
-      }));
+      try {
+        _clientSocket!.add(jsonEncode(<String, dynamic>{
+          'type': 'hand_reveal',
+          'cards': serialized,
+        }));
+      } catch (_) {}
     }
   }
 
@@ -1696,6 +2085,8 @@ class LanNetworkService extends ChangeNotifier {
   void stopMotionSync() {
     _syncTimer?.cancel();
     _syncTimer = null;
+    _lastSentMotion = null;
+    _lastMotionSentAt = null;
   }
 
   void _broadcastRoomState() {
@@ -1722,6 +2113,9 @@ class LanNetworkService extends ChangeNotifier {
   }
 
   Future<void> stopService() async {
+    _reconnectGeneration++;
+    _isReconnecting = false;
+    _roomClosedByHost = false;
     stopMotionSync();
     _botTurnTimer?.cancel();
     _botTurnTimer = null;
@@ -1730,6 +2124,16 @@ class LanNetworkService extends ChangeNotifier {
     stopRoomDiscovery();
     _gameStarted = false;
     _latestGameState = null;
+
+    if (_isHost && !_isOnlineMode) {
+      final String closedMsg = jsonEncode(const <String, dynamic>{'type': 'room_closed'});
+      for (final WebSocket s in _hostSockets.values) {
+        try {
+          s.add(closedMsg);
+        } catch (_) {}
+      }
+    }
+
     final List<WebSocket> sockets = _hostSockets.values.toList();
     _hostSockets.clear();
     for (final WebSocket s in sockets) {
@@ -1741,6 +2145,11 @@ class LanNetworkService extends ChangeNotifier {
     // Se suelta antes de cerrar para que su onDone sepa que fue una salida voluntaria.
     final WebSocket? onlineHostSocket = _onlineHostSocket;
     _onlineHostSocket = null;
+    if (_isHost && _isOnlineMode && onlineHostSocket != null) {
+      try {
+        onlineHostSocket.add(jsonEncode(const <String, dynamic>{'type': 'room_closed'}));
+      } catch (_) {}
+    }
     await onlineHostSocket?.close();
 
     // Se suelta antes de cerrar para que su onDone sepa que fue una salida voluntaria.

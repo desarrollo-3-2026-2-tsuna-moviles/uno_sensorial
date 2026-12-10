@@ -18,15 +18,16 @@ import (
 )
 
 const (
-	maxRooms          = 100
-	maxMessageBytes   = 64 * 1024
-	pingInterval      = 15 * time.Second
-	pongWait          = 45 * time.Second
-	writeWait         = 10 * time.Second
-	roomCodeCharset   = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-	roomCodeLength    = 6
-	maxNameLength     = 20
-	maxRoomNameLength = 32
+	maxRooms               = 100
+	maxMessageBytes        = 64 * 1024
+	pingInterval           = 15 * time.Second
+	pongWait               = 60 * time.Second
+	writeWait              = 15 * time.Second
+	defaultHostGracePeriod = 15 * time.Second
+	roomCodeCharset        = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	roomCodeLength         = 6
+	maxNameLength          = 20
+	maxRoomNameLength      = 32
 )
 
 var clientGameActions = map[string]bool{
@@ -59,11 +60,26 @@ func newClientConn(id string, isHost bool, conn *websocket.Conn) *ClientConn {
 		id:     id,
 		isHost: isHost,
 		conn:   conn,
-		send:   make(chan []byte, 64),
+		send:   make(chan []byte, 256),
 		done:   make(chan struct{}),
 	}
 	go c.writeLoop()
 	return c
+}
+
+// enqueueLossy drops transient high-frequency frames (e.g. motion/hand_reveal)
+// when the buffer is full instead of killing the connection on a network stall.
+func (c *ClientConn) enqueueLossy(msg []byte) {
+	select {
+	case <-c.done:
+		return
+	default:
+	}
+	select {
+	case c.send <- msg:
+	case <-c.done:
+	default:
+	}
 }
 
 func (c *ClientConn) enqueue(msg []byte) {
@@ -117,10 +133,12 @@ type Room struct {
 	code             string
 	name             string
 	gameStarted      bool
+	closedByHost     bool
 	nextClientNumber int
 	players          map[string]*Player
 	conns            map[string]*ClientConn
 	hostConn         *ClientConn
+	hostGraceTimer   *time.Timer
 }
 
 func (r *Room) sortedPlayers() []*Player {
@@ -148,14 +166,16 @@ func (r *Room) nextFreeSeat() int {
 }
 
 type RelayServer struct {
-	mu       sync.Mutex
-	rooms    map[string]*Room
-	upgrader websocket.Upgrader
+	mu              sync.Mutex
+	rooms           map[string]*Room
+	upgrader        websocket.Upgrader
+	HostGracePeriod time.Duration
 }
 
 func NewRelayServer() *RelayServer {
 	return &RelayServer{
-		rooms: make(map[string]*Room),
+		rooms:           make(map[string]*Room),
+		HostGracePeriod: defaultHostGracePeriod,
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  4096,
 			WriteBufferSize: 4096,
@@ -345,8 +365,12 @@ func (s *RelayServer) handleWS(w http.ResponseWriter, r *http.Request) {
 		s.handleCreateWS(conn, q.Get("name"), q.Get("roomName"), q.Get("roomCode"))
 	case "join":
 		s.handleJoinWS(conn, q.Get("room"), q.Get("name"))
+	case "resume":
+		s.handleResumeClientWS(conn, q.Get("room"), q.Get("playerId"))
+	case "resume_host":
+		s.handleResumeHostWS(conn, q.Get("room"))
 	default:
-		sendWSErrorAndClose(conn, "Acción WebSocket inválida (usa create o join)")
+		sendWSErrorAndClose(conn, "Acción WebSocket inválida (usa create, join, resume o resume_host)")
 	}
 }
 
@@ -476,6 +500,110 @@ func (s *RelayServer) handleJoinWS(conn *websocket.Conn, rawRoomCode, rawName st
 	s.readLoop(room, client)
 }
 
+func (s *RelayServer) handleResumeClientWS(conn *websocket.Conn, rawRoomCode, rawPlayerID string) {
+	code := strings.ToUpper(strings.TrimSpace(rawRoomCode))
+	playerID := strings.TrimSpace(rawPlayerID)
+	if code == "" || playerID == "" || playerID == "host_0" {
+		sendWSErrorAndClose(conn, "Datos de reanudación inválidos")
+		return
+	}
+
+	s.mu.Lock()
+	room, exists := s.rooms[code]
+	if !exists {
+		s.mu.Unlock()
+		sendWSErrorAndClose(conn, "Sala no encontrada")
+		return
+	}
+	player, hasPlayer := room.players[playerID]
+	if !hasPlayer {
+		s.mu.Unlock()
+		sendWSErrorAndClose(conn, "Jugador no encontrado en la sala")
+		return
+	}
+
+	oldConn := room.conns[playerID]
+	client := newClientConn(playerID, false, conn)
+	room.conns[playerID] = client
+	player.IsBot = false
+	playersList := room.sortedPlayers()
+	gameStarted := room.gameStarted
+	host := room.hostConn
+
+	initPayload, _ := json.Marshal(map[string]any{
+		"type":      "init",
+		"playerId":  playerID,
+		"seatIndex": player.SeatIndex,
+		"players":   playersList,
+	})
+	roomStatePayload, _ := json.Marshal(map[string]any{
+		"type":    "room_state",
+		"players": playersList,
+	})
+	connsCopy := s.clientConnsLocked(room, "")
+	s.mu.Unlock()
+
+	if oldConn != nil {
+		oldConn.close()
+	}
+	client.enqueue(initPayload)
+	if gameStarted {
+		startPayload, _ := json.Marshal(map[string]any{"type": "start_game"})
+		client.enqueue(startPayload)
+	}
+	for _, c := range connsCopy {
+		c.enqueue(roomStatePayload)
+	}
+	if host != nil {
+		resumedPayload, _ := json.Marshal(map[string]any{
+			"type":     "client_resumed",
+			"playerId": playerID,
+		})
+		host.enqueue(resumedPayload)
+	}
+
+	s.readLoop(room, client)
+}
+
+func (s *RelayServer) handleResumeHostWS(conn *websocket.Conn, rawRoomCode string) {
+	code := strings.ToUpper(strings.TrimSpace(rawRoomCode))
+	if code == "" {
+		sendWSErrorAndClose(conn, "Código de sala requerido")
+		return
+	}
+
+	s.mu.Lock()
+	room, exists := s.rooms[code]
+	if !exists {
+		s.mu.Unlock()
+		sendWSErrorAndClose(conn, "Sala no encontrada")
+		return
+	}
+	if room.hostConn != nil {
+		s.mu.Unlock()
+		sendWSErrorAndClose(conn, "El anfitrión sigue conectado")
+		return
+	}
+	if room.hostGraceTimer != nil {
+		room.hostGraceTimer.Stop()
+		room.hostGraceTimer = nil
+	}
+
+	client := newClientConn("host_0", true, conn)
+	room.hostConn = client
+	room.conns["host_0"] = client
+	resumedPayload, _ := json.Marshal(map[string]any{
+		"type":        "room_resumed",
+		"roomCode":    code,
+		"gameStarted": room.gameStarted,
+		"players":     room.sortedPlayers(),
+	})
+	s.mu.Unlock()
+
+	client.enqueue(resumedPayload)
+	s.readLoop(room, client)
+}
+
 func itoa(n int) string {
 	if n == 0 {
 		return "0"
@@ -506,6 +634,7 @@ func (s *RelayServer) readLoop(room *Room, client *ClientConn) {
 		if err != nil {
 			return
 		}
+		_ = client.conn.SetReadDeadline(time.Now().Add(pongWait))
 
 		var msg map[string]any
 		if err := json.Unmarshal(data, &msg); err != nil {
@@ -576,8 +705,23 @@ func (s *RelayServer) handleHostMessage(room *Room, msgType string, msg map[stri
 		s.mu.Unlock()
 		if payload, err := json.Marshal(msg); err == nil {
 			for _, c := range targets {
-				c.enqueue(payload)
+				c.enqueueLossy(payload)
 			}
+		}
+
+	case "room_closed":
+		room.closedByHost = true
+		if room.hostGraceTimer != nil {
+			room.hostGraceTimer.Stop()
+			room.hostGraceTimer = nil
+		}
+		delete(s.rooms, room.code)
+		targets := s.clientConnsLocked(room, "host_0")
+		s.mu.Unlock()
+		closedPayload, _ := json.Marshal(map[string]any{"type": "room_closed"})
+		for _, c := range targets {
+			c.enqueue(closedPayload)
+			c.close()
 		}
 
 	case "ready":
@@ -654,7 +798,7 @@ func (s *RelayServer) handleClientMessage(room *Room, clientID, msgType string, 
 		s.mu.Unlock()
 		if payload, err := json.Marshal(msg); err == nil {
 			for _, c := range targets {
-				c.enqueue(payload)
+				c.enqueueLossy(payload)
 			}
 		}
 
@@ -695,20 +839,48 @@ func (s *RelayServer) handleDisconnect(room *Room, client *ClientConn) {
 	}
 
 	if client.isHost {
-		delete(s.rooms, room.code)
-		toClose := make([]*ClientConn, 0, len(room.conns))
-		for id, c := range room.conns {
-			if id != client.id {
-				toClose = append(toClose, c)
+		if room.hostConn != client {
+			s.mu.Unlock()
+			return
+		}
+		room.hostConn = nil
+		delete(room.conns, client.id)
+		if room.closedByHost || s.HostGracePeriod <= 0 {
+			delete(s.rooms, room.code)
+			toClose := s.clientConnsLocked(room, "")
+			s.mu.Unlock()
+			for _, c := range toClose {
+				c.close()
 			}
+			return
 		}
+
+		if room.hostGraceTimer != nil {
+			room.hostGraceTimer.Stop()
+		}
+		roomCode := room.code
+		room.hostGraceTimer = time.AfterFunc(s.HostGracePeriod, func() {
+			s.mu.Lock()
+			r, ok := s.rooms[roomCode]
+			if !ok || r != room || r.hostConn != nil {
+				s.mu.Unlock()
+				return
+			}
+			delete(s.rooms, roomCode)
+			toClose := s.clientConnsLocked(r, "")
+			s.mu.Unlock()
+			for _, c := range toClose {
+				c.close()
+			}
+		})
 		s.mu.Unlock()
-		for _, c := range toClose {
-			c.close()
-		}
 		return
 	}
 
+	if room.conns[client.id] != client {
+		s.mu.Unlock()
+		return
+	}
 	delete(room.conns, client.id)
 	player, hasPlayer := room.players[client.id]
 	if !hasPlayer {
