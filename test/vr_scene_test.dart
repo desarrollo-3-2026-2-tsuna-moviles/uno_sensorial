@@ -108,7 +108,7 @@ void main() {
     );
 
     expect(find.byType(CartaUnoWidget), findsNWidgets(12));
-    expect(find.text('12'), findsOneWidget);
+    expect(find.text('12'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

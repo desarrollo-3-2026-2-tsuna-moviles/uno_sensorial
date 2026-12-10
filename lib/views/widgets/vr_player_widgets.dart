@@ -50,24 +50,6 @@ class PlayerNameplate extends StatelessWidget {
                   style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
                 ),
               ),
-              const SizedBox(width: 4),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: player.cardCount == 1
-                      ? const Color(0xFFE63946)
-                      : Colors.white.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  '${player.cardCount}',
-                  style: TextStyle(
-                    color: player.cardCount == 1 ? Colors.white : const Color(0xFFFFD60A),
-                    fontWeight: FontWeight.w900,
-                    fontSize: 11,
-                  ),
-                ),
-              ),
             ],
           ),
         ],
@@ -115,27 +97,6 @@ class OpponentHandFan extends StatelessWidget {
                 isFaceUp: mostrarFrente,
                 width: 48,
                 height: 72,
-              ),
-            ),
-          if (totalCount > maxVisible)
-            Positioned(
-              right: 2,
-              bottom: 2,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: Colors.black87,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: const Color(0xFFFFD60A)),
-                ),
-                child: Text(
-                  '+${totalCount - maxVisible}',
-                  style: const TextStyle(
-                    color: Color(0xFFFFD60A),
-                    fontWeight: FontWeight.w900,
-                    fontSize: 11,
-                  ),
-                ),
               ),
             ),
         ],
