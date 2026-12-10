@@ -1,11 +1,11 @@
 {
-    "name": "uno_game",
-    "short_name": "uno_game",
+    "name": "UNO³",
+    "short_name": "UNO³",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",
     "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "description": "UNO³ — Juego de UNO 3D sensorial con multijugador LAN y online.",,
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [
