@@ -12,7 +12,20 @@
           "package_name": "com.tsuna2001.uno_game"
         }
       },
-      "oauth_client": [],
+      "oauth_client": [
+        {
+          "client_id": "833561268216-7ebtimp47anbo1vg41n082dh5spdb4i1.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.tsuna2001.uno_game",
+            "certificate_hash": "cb05c3c919c6442d26e8874b259f77cc3f9c4230"
+          }
+        },
+        {
+          "client_id": "833561268216-6ms9qv9j0vi8jrerr2jgc23nm49rll69.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
           "current_key": "AIzaSyCWYWCT7RewlSwaY-bL4aZqW1CsVmPEqQg"
@@ -20,7 +33,19 @@
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "833561268216-6ms9qv9j0vi8jrerr2jgc23nm49rll69.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "833561268216-f0ibsl22t8be9rt8nej3548qfn6k60pb.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.tsuna2001.unoGame"
+              }
+            }
+          ]
         }
       }
     }

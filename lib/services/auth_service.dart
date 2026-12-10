@@ -15,7 +15,7 @@ class AuthService {
   // para evitar DEVELOPER_ERROR en Android al ejecutar `flutter run` (ver docs/GUIA_CONFIGURACION_FIREBASE.md).
   static const String _serverClientId = String.fromEnvironment(
     'GOOGLE_SERVER_CLIENT_ID',
-    defaultValue: '',
+    defaultValue: '833561268216-6ms9qv9j0vi8jrerr2jgc23nm49rll69.apps.googleusercontent.com',
   );
   static bool _googleInicializado = false;
 
