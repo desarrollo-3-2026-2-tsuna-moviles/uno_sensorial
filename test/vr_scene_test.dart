@@ -5,7 +5,9 @@ import 'package:vector_math/vector_math_64.dart' as vmath;
 import 'package:uno_game/models/card_model.dart';
 import 'package:uno_game/models/player_model.dart';
 import 'package:uno_game/views/vr/pseudo_view.dart';
+import 'package:uno_game/views/widgets/carta_uno_widget.dart';
 import 'package:uno_game/views/widgets/table_geometry.dart';
+import 'package:uno_game/views/widgets/vr_player_widgets.dart';
 import 'package:uno_game/views/widgets/vr_table_scene.dart';
 
 void main() {
@@ -84,4 +86,29 @@ void main() {
       expect(find.text('Rival 1'), findsOneWidget);
     });
   }
+
+  testWidgets('OpponentHandFan y PlayerNameplate muestran manos de 12 cartas sin tope de 7', (WidgetTester tester) async {
+    final List<UnoCard> twelveCards = List<UnoCard>.generate(
+      12,
+      (int i) => UnoCard(id: 'c$i', color: UnoColor.red, type: UnoType.number, number: i % 10),
+    );
+    final PlayerModel rival = PlayerModel(id: 'p1', name: 'Rival', seatIndex: 1, cards: twelveCards);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: <Widget>[
+              PlayerNameplate(player: rival, isCurrentTurn: false),
+              OpponentHandFan(cardCount: rival.cardCount),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    expect(find.byType(CartaUnoWidget), findsNWidgets(12));
+    expect(find.text('12'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

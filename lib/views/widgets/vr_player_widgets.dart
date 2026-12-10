@@ -50,6 +50,24 @@ class PlayerNameplate extends StatelessWidget {
                   style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
                 ),
               ),
+              const SizedBox(width: 4),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: player.cardCount == 1
+                      ? const Color(0xFFE63946)
+                      : Colors.white.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  '${player.cardCount}',
+                  style: TextStyle(
+                    color: player.cardCount == 1 ? Colors.white : const Color(0xFFFFD60A),
+                    fontWeight: FontWeight.w900,
+                    fontSize: 11,
+                  ),
+                ),
+              ),
             ],
           ),
         ],
@@ -69,7 +87,7 @@ class OpponentHandFan extends StatelessWidget {
   });
 
   static const Size size = Size(130, 92);
-  static const int maxVisible = 7;
+  static const int maxVisible = 20;
 
   final int cardCount;
   final List<UnoCard> revealedCards;
@@ -78,7 +96,8 @@ class OpponentHandFan extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool mostrarFrente = isFaceUp && revealedCards.isNotEmpty;
-    final int count = min(mostrarFrente ? revealedCards.length : cardCount, maxVisible);
+    final int totalCount = mostrarFrente ? revealedCards.length : cardCount;
+    final int count = min(totalCount, maxVisible);
     final double step = count <= 1 ? 0 : min(0.14, 1.3 / (count - 1));
     return SizedBox.fromSize(
       size: size,
@@ -96,6 +115,27 @@ class OpponentHandFan extends StatelessWidget {
                 isFaceUp: mostrarFrente,
                 width: 48,
                 height: 72,
+              ),
+            ),
+          if (totalCount > maxVisible)
+            Positioned(
+              right: 2,
+              bottom: 2,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.black87,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFFFD60A)),
+                ),
+                child: Text(
+                  '+${totalCount - maxVisible}',
+                  style: const TextStyle(
+                    color: Color(0xFFFFD60A),
+                    fontWeight: FontWeight.w900,
+                    fontSize: 11,
+                  ),
+                ),
               ),
             ),
         ],
